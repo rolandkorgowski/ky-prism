@@ -167,6 +167,12 @@ void colours(const QString &file, const QString &label, bool forceRgb) {
     check(false, label + ": plays (" + watch.error + ")");
     return;
   }
+  pump(2000, [&] { return player.isPrepared(); });
+  std::printf("%s: %s\n", label.toUtf8().constData(), player.pipelineInfo().toUtf8().constData());
+  if (VideoPlayer::cudaConversion() && player.pipelineInfo().startsWith("nv"))
+    check(player.pipelineInfo().contains("CUDAMemory"),
+          label + ": NVDEC frames stay on the GPU for the conversion (" +
+              player.pipelineInfo() + ")");
   GdkTexture *t = watch.last;
   check(gdk_texture_get_width(t) == w && gdk_texture_get_height(t) == h,
         QString("%1: size %2×%3 as ffmpeg shows it, got %4×%5")
@@ -240,6 +246,7 @@ int main() {
                 (watch.frames - startFrames) / 5.0, (watch.position - startPos) / 1e6);
     return 0;
   }
+  std::printf("conversion: %s\n", VideoPlayer::cudaConversion() ? "CUDA (GPU)" : "processor");
   if (!decodes("video/x-h264, stream-format=byte-stream, alignment=au") &&
       !decodes("video/x-h264, stream-format=avc, alignment=au")) {
     std::puts("SKIP: GStreamer has no H.264 decoder (gstreamer1.0-libav)");
@@ -292,6 +299,27 @@ int main() {
     colours(vp9, "VP9", false);
   // MP4 as phones write it (GStreamer 1.28 loses the HLG transfer of an MKV
   // on the way to NVDEC; software decoders read it from the stream).
+#ifdef PRISM_HAVE_GSTREAMER
+  if (haveVp9 && VideoPlayer::cudaConversion()) {
+    // A software decoder on an NVIDIA machine: its frames are uploaded once
+    // and converted with CUDA like NVDEC's.
+    std::vector<std::pair<GstPluginFeature *, guint>> ranks;
+    GList *all = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_DECODER,
+                                                       GST_RANK_NONE);
+    for (GList *l = all; l; l = l->next) {
+      auto *feature = GST_PLUGIN_FEATURE(l->data);
+      const QByteArray name = gst_plugin_feature_get_name(feature);
+      if (name.startsWith("nv") || name.startsWith("vulkan") || name.startsWith("va")) {
+        ranks.emplace_back(feature, gst_plugin_feature_get_rank(feature));
+        gst_plugin_feature_set_rank(feature, GST_RANK_NONE);
+      }
+    }
+    colours(vp9, "VP9 software decoder", false);
+    for (const auto &[feature, rank] : ranks)
+      gst_plugin_feature_set_rank(feature, rank);
+    gst_plugin_feature_list_free(all);
+  }
+#endif
   const QString hlg = dir.filePath("hlg.mp4");
   if (haveHevc &&
       encode(quadSource + QStringList{"-c:v", "libx265", "-pix_fmt", "yuv420p10le",

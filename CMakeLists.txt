@@ -128,7 +128,8 @@ set_tests_properties(gtk_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS di
  ENVIRONMENT "PRISM_JPEG_BACKEND=cpu;PRISM_LANGUAGE=pl;PRISM_UI_OPACITY=")
 # The video player without a window: colours, rotation, seeking, the end,
 # broken files, and fast open/close cycles leaving nothing behind. Once with
-# NVIDIA's decoders preferred (as the program runs), once with them off; the
+# NVIDIA's decoders and CUDA conversion (as the program runs), once with no
+# GPU at all (PRISM_VIDEO_GPU=0: software decoders, videoconvert); the
 # 200-cycle run with the real (muted) audio output is a stress test.
 add_executable(prism-video-player-test tests/video_player.cpp)
 set_target_properties(prism-video-player-test PROPERTIES AUTOMOC OFF)
@@ -139,7 +140,7 @@ add_test(NAME video_player_cpu COMMAND prism-video-player-test)
 add_test(NAME video_player_stress COMMAND prism-video-player-test)
 set_tests_properties(video_player video_player_cpu PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
 set_tests_properties(video_player_cpu PROPERTIES ENVIRONMENT
- "GST_PLUGIN_FEATURE_RANK=nvh264dec:0,nvh265dec:0,nvav1dec:0,nvvp9dec:0,nvvp8dec:0,nvmpeg2videodec:0,nvmpeg4videodec:0,nvmpegvideodec:0")
+ "PRISM_VIDEO_GPU=0;GST_PLUGIN_FEATURE_RANK=nvh264dec:0,nvh265dec:0,nvav1dec:0,nvvp9dec:0,nvvp8dec:0,nvmpeg2videodec:0,nvmpeg4videodec:0,nvmpegvideodec:0")
 set_tests_properties(video_player_stress PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77 LABELS stress
  ENVIRONMENT "PRISM_VIDEO_CYCLES=200;PRISM_VIDEO_REAL_AUDIO=1")
 add_executable(prism-gtk-settings-test tests/gtk_settings.cpp src/gtk/settings.cpp)

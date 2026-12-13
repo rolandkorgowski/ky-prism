@@ -58,13 +58,44 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
     testu, nie przerwaną instalację; HEVC i VP9 są sprawdzane tylko, gdy
     jest dla nich dekoder.
   Pierwsza klatka przychodzi po ok. 105–210 ms.
-- Pomiar (RTX 4070, `PRISM_VIDEO_BENCH=plik build/prism-video-player-test`):
-  - 1080p30 H.264: 30 kl./s, procesor 9%;
-  - 4K60 HEVC 10-bit: 60 kl./s, dekoder NVIDIA 15%, procesor 106%;
-  - to samo z obrotem 90°: 60 kl./s, procesor 147%.
-  Dekoduje NVDEC, a YUV→RGB i skalowanie do okna robi GTK na GPU. Na
-  procesorze zostają trzy kroki: zamiana 10-bit na 8-bit, obrót filmów z
-  telefonu i kopia klatki.
+- Na kartach NVIDIA zamiana 10-bit na 8-bit, obrót filmów z telefonu i
+  ewentualne wyrównanie proporcji pikseli robi CUDA (`cudaupload !
+  cudaconvertscale video-direction=auto ! cudadownload` z nvcodec): klatki
+  NVDEC nie opuszczają karty, dopóki gotowa klatka 8-bit nie zostanie raz
+  skopiowana do pamięci; klatki dekodera programowego są raz wysyłane na
+  kartę. Bez CUDA (inne karty, BSD, `PRISM_VIDEO_GPU=0`) działa jak dotąd
+  `videoconvert ! videoflip ! videoscale`. Wybór zapada raz, po próbnym
+  uruchomieniu elementu CUDA.
+  - Koszt poszczególnych kroków, 4K60 HEVC 10-bit, 12 s filmu
+    (`gst-launch`, czas procesora): samo dekodowanie NVDEC 0,4 s, kopia
+    klatek 10-bit do pamięci 3,4 s, z zamianą `videoconvert` na 8-bit
+    9,2 s, z obrotem `videoflip` 14,7 s; zamiana i obrót przez CUDA wraz z
+    kopią 8-bit: 2,8 s.
+  - Odrzucone: oddanie GTK klatek 10-bit (P010). GTK 4.22 wysyła klatkę 4K
+    na kartę w głównym wątku: NV12 9,1 ms, P010 18,4 ms, BGRx 27,6 ms na
+    klatkę (pomiar renderera GL bez okna), a przy 60 kl./s na klatkę jest
+    16,7 ms.
+- Pomiar odtwarzacza (RTX 4070, `PRISM_VIDEO_BENCH=plik
+  build/prism-video-player-test`; bez rysowania, więc bez kosztu wysyłki do
+  GTK z punktu wyżej), procesor przy pełnych klatkach/s:
+
+  | Film | CUDA | procesor |
+  | --- | --- | --- |
+  | 1080p30 H.264 | 9% | 9% |
+  | 4K60 HEVC 10-bit | 31% | 109% |
+  | 4K60 HEVC 10-bit, obrót 90° | 32% | 146% |
+
+  Na procesorze zostają: kopia gotowej klatki i jej wysyłka przez GTK
+  (dla 4K ok. 9 ms na klatkę w głównym wątku). Zmniejszanie klatek do
+  rozmiaru okna jeszcze na karcie obniżyłoby oba koszty mniej więcej
+  czterokrotnie; to osobna zmiana.
+- Test `video_player` wypisuje drogę klatek (np. `nvh265dec →
+  video/x-raw(memory:CUDAMemory), P010_10LE`) i sprawdza, że przy CUDA
+  klatki NVDEC docierają do zamiany w pamięci karty; VP9 jest dodatkowo
+  odtwarzany dekoderem programowym przez CUDA. `video_player_cpu` działa z
+  `PRISM_VIDEO_GPU=0` (dekodery programowe i `videoconvert`). Na drodze
+  CUDA: 8 serii po 200 cykli bez zawieszenia, pamięć karty procesu testu
+  10–210 MiB bez przyrostu.
 - Zależności: zamiast modułu multimediów GTK potrzebne są pliki nagłówkowe
   GStreamera (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`;
   `gstreamer1-devel`, `gstreamer1-plugins-base-devel`; na Arch i BSD są w

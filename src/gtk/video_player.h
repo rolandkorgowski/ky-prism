@@ -10,8 +10,10 @@
 // GStreamer's OpenGL elements: on GTK 4.22 + GStreamer 1.28 that path left an
 // OpenGL context thread behind for every file and crashed in GstPlay's thread
 // while closing. Here the decoder (NVIDIA's NVDEC first, see applyDecoderRanks)
-// writes system memory; on GTK 4.20 and newer the frame stays YUV (NV12) and
-// GTK converts it to RGB on the GPU while drawing.
+// keeps its frames on the GPU, where CUDA turns them into 8-bit NV12 and
+// rotates them (phone videos) before one copy to system memory; without CUDA
+// GStreamer's videoconvert and videoflip do that on the processor. On GTK 4.20
+// and newer GTK converts NV12 to RGB on the GPU while drawing.
 //
 // Threads: GStreamer's streaming threads only copy a frame into a small shared
 // slot. Everything else, including every callback below, runs on the main
@@ -45,6 +47,9 @@ public:
   static int livePipelines();
   // Closed pipelines still not stopped after 5 s (left behind; tests).
   static int stuckPipelines();
+  // Whether frames are converted and rotated with CUDA (NVIDIA) rather than
+  // on the processor. Decided once; PRISM_VIDEO_GPU=0 turns it off.
+  static bool cudaConversion();
 
   // Main thread. `frame` borrows the texture (ref it to keep it).
   std::function<void(GdkTexture *frame, qint64 positionUs)> frame;
@@ -70,6 +75,9 @@ public:
   void seek(qint64 us, bool exact = true);
   void setMuted(bool muted);
   bool muted() const;
+  // Once prepared: the decoder and what reaches the conversion, e.g.
+  // "nvh265dec → video/x-raw(memory:CUDAMemory), P010_10LE" (tests, status).
+  QString pipelineInfo() const;
 
   struct Impl;
 

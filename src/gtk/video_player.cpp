@@ -30,6 +30,8 @@ QString VideoPlayer::unavailableReason() {
 bool VideoPlayer::drain(int) { return true; }
 int VideoPlayer::livePipelines() { return 0; }
 int VideoPlayer::stuckPipelines() { return 0; }
+bool VideoPlayer::cudaConversion() { return false; }
+QString VideoPlayer::pipelineInfo() const { return {}; }
 bool VideoPlayer::open(const QString &, const Options &) { return false; }
 void VideoPlayer::close() {}
 bool VideoPlayer::isOpen() const { return false; }
@@ -135,9 +137,28 @@ Reaper &reaper() {
 }
 
 struct Setup {
-  bool ok = false, deinterlace = false;
+  bool ok = false, deinterlace = false, cuda = false;
   QString why;
 };
+
+// NVIDIA's CUDA elements (gst-plugins-bad, nvcodec) exist and a CUDA context
+// can be made: one throwaway element taken to READY.
+bool cudaWorks() {
+  for (const char *name : {"cudaupload", "cudaconvertscale", "cudadownload"}) {
+    GstElementFactory *factory = gst_element_factory_find(name);
+    if (!factory)
+      return false;
+    gst_object_unref(factory);
+  }
+  GstElement *probe = gst_element_factory_make("cudaupload", nullptr);
+  if (!probe)
+    return false;
+  gst_object_ref_sink(probe);
+  const bool ok = gst_element_set_state(probe, GST_STATE_READY) == GST_STATE_CHANGE_SUCCESS;
+  gst_element_set_state(probe, GST_STATE_NULL);
+  gst_object_unref(probe);
+  return ok;
+}
 const Setup &setup() {
   static const Setup result = [] {
     Setup s;
@@ -165,6 +186,7 @@ const Setup &setup() {
       s.deinterlace = true;
       gst_object_unref(factory);
     }
+    s.cuda = qgetenv("PRISM_VIDEO_GPU") != "0" && cudaWorks();
     s.ok = true;
     return s;
   }();
@@ -322,6 +344,8 @@ struct VideoPlayer::Impl {
   qint64 duration = -1, lastFrameUs = -1;
   gint64 openedAt = 0;
   QString missingVideoDecoder; // GStreamer's name for the codec, if any
+  QString info;                // pipelineInfo()
+  GstElement *videoBin = nullptr; // owned by pipe
 
   explicit Impl(VideoPlayer *owner) : q(owner) {}
   void show(const Picture &p) {
@@ -350,6 +374,60 @@ struct VideoPlayer::Impl {
       canSeek = seekable;
     }
     gst_query_unref(query);
+  }
+  // The video decoder playbin chose and the caps reaching our video bin.
+  void describe(GstElement *own) {
+    QString decoder;
+    GstIterator *it = gst_bin_iterate_recurse(GST_BIN(own));
+    GValue item = G_VALUE_INIT;
+    bool done = false;
+    while (!done) {
+      switch (gst_iterator_next(it, &item)) {
+      case GST_ITERATOR_OK: {
+        auto *element = GST_ELEMENT(g_value_get_object(&item));
+        GstElementFactory *factory = gst_element_get_factory(element);
+        const gchar *klass =
+            factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS)
+                    : nullptr;
+        if (klass && strstr(klass, "Decoder") && strstr(klass, "Video"))
+          decoder = QString::fromUtf8(GST_OBJECT_NAME(factory));
+        g_value_reset(&item);
+        break;
+      }
+      case GST_ITERATOR_RESYNC:
+        gst_iterator_resync(it);
+        break;
+      default:
+        done = true;
+      }
+    }
+    g_value_unset(&item);
+    gst_iterator_free(it);
+    QString input;
+    if (videoBin) {
+      if (GstPad *pad = gst_element_get_static_pad(videoBin, "sink")) {
+        if (GstCaps *caps = gst_pad_get_current_caps(pad)) {
+          if (gst_caps_get_size(caps)) {
+            GstCapsFeatures *features = gst_caps_get_features(caps, 0);
+            const GstStructure *st = gst_caps_get_structure(caps, 0);
+            gchar *f = features && !gst_caps_features_is_any(features)
+                           ? gst_caps_features_to_string(features)
+                           : nullptr;
+            const gchar *format = gst_structure_get_string(st, "format");
+            input = QStringLiteral("%1%2, %3")
+                        .arg(QString::fromUtf8(gst_structure_get_name(st)),
+                             f && *f ? QStringLiteral("(%1)").arg(QString::fromUtf8(f))
+                                     : QString(),
+                             QString::fromUtf8(format ? format : "?"));
+            g_free(f);
+          }
+          gst_caps_unref(caps);
+        }
+        gst_object_unref(pad);
+      }
+    }
+    info = QStringLiteral("%1 → %2").arg(decoder.isEmpty() ? QStringLiteral("?") : decoder,
+                                         input.isEmpty() ? QStringLiteral("?") : input);
   }
   void handle(GstMessage *message, GstElement *own) {
     switch (GST_MESSAGE_TYPE(message)) {
@@ -404,6 +482,7 @@ struct VideoPlayer::Impl {
         }
         queryDuration();
         querySeekable();
+        describe(own);
         if (q->prepared)
           q->prepared();
       }
@@ -515,6 +594,7 @@ QString VideoPlayer::unavailableReason() { return setup().why; }
 bool VideoPlayer::drain(int timeoutMs) { return reaper().drain(timeoutMs); }
 int VideoPlayer::livePipelines() { return alive.load(); }
 int VideoPlayer::stuckPipelines() { return reaper().stuck(); }
+bool VideoPlayer::cudaConversion() { return setup().cuda; }
 
 bool VideoPlayer::open(const QString &path, const Options &options) {
   close();
@@ -526,11 +606,17 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   if (!uri)
     return false;
   // Rotation from the file's orientation tag (phones), square pixels, and the
-  // one pixel format GTK takes best. Every step passes through untouched when
-  // the decoder already delivers that.
+  // one pixel format GTK takes best. With CUDA all of that happens on the GPU:
+  // NVDEC's frames never leave it until cudadownload copies the finished 8-bit
+  // frame out, and a software decoder's frames are uploaded once. Without
+  // CUDA the processor does it; every step passes through untouched when the
+  // decoder already delivers that.
+  const bool cuda = setup().cuda;
   GstElement *video = gst_parse_bin_from_description(
-      "videoconvert n-threads=4 ! videoflip video-direction=auto ! "
-      "videoscale ! appsink name=frames",
+      cuda ? "cudaupload ! cudaconvertscale video-direction=auto ! cudadownload ! "
+             "appsink name=frames"
+           : "videoconvert n-threads=4 ! videoflip video-direction=auto ! "
+             "videoscale ! appsink name=frames",
       TRUE, &error);
   g_clear_error(&error);
   // Classic playbin (decodebin2), not playbin3: GStreamer 1.28's decodebin3
@@ -587,6 +673,8 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   d->slot = std::move(slot);
   d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
   d->missingVideoDecoder.clear();
+  d->info.clear();
+  d->videoBin = video;
   d->duration = d->lastFrameUs = -1;
   d->openedAt = g_get_monotonic_time();
   d->tick = g_timeout_add(
@@ -620,6 +708,8 @@ void VideoPlayer::close() {
   reaper().push(std::exchange(d->pipe, nullptr));
   d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
   d->missingVideoDecoder.clear();
+  d->info.clear();
+  d->videoBin = nullptr;
   d->duration = d->lastFrameUs = -1;
 }
 
@@ -672,5 +762,6 @@ void VideoPlayer::setMuted(bool muted) {
     g_object_set(d->pipe, "mute", gboolean(muted), nullptr);
 }
 bool VideoPlayer::muted() const { return d->mute; }
+QString VideoPlayer::pipelineInfo() const { return d->info; }
 
 #endif
