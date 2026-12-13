@@ -210,12 +210,20 @@ int main(int argc, char **argv) {
 
   // A phone-sized JPEG turned by EXIF (iPhone portrait: 6, upside down: 3).
   // Its preview is decoded with little or no shrink, so turning it must not
-  // read a sequential JPEG out of order (a black window in 0.16).
+  // read a sequential JPEG out of order (a black window in 0.16). 8000×4200
+  // at 4096 is too large to keep as a pyramid level, so the preview is
+  // reduced and turned afterwards; the other sizes turn the kept level.
   for (const int orientation : {6, 3, 8}) {
-    const QString name = QString("JPEG 8000×4000, orientation %1")
+    const QSize stored =
+        orientation == 6 ? QSize(8000, 4200) : QSize(4000, 2000);
+    const QString name = QString("JPEG %1×%2, orientation %3")
+                             .arg(stored.width())
+                             .arg(stored.height())
                              .arg(orientation);
-    auto big = landscape().resize(125.0, VImage::option()->set(
-                                             "kernel", VIPS_KERNEL_NEAREST));
+    auto big = landscape().resize(
+        stored.width() / 64.0, VImage::option()
+                                   ->set("vscale", stored.height() / 32.0)
+                                   ->set("kernel", VIPS_KERNEL_NEAREST));
     auto block = std::vector<unsigned char>(exif, exif + sizeof exif);
     block[24] = static_cast<unsigned char>(orientation);
     big = big.copy();
@@ -225,7 +233,7 @@ int main(int argc, char **argv) {
     const QString path = dir + QString("/IMG_%1.JPG").arg(orientation);
     check(save(big, path, VImage::option()->set("Q", 90)), name + ": saved");
     const bool portrait = orientation >= 5;
-    const QSize upright = portrait ? QSize(4000, 8000) : QSize(8000, 4000);
+    const QSize upright = portrait ? stored.transposed() : stored;
     for (const int edge : {4096, 2048, 1024}) {
       auto token = std::make_shared<std::atomic_bool>(false);
       Document doc;

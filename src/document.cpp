@@ -161,6 +161,19 @@ static QImage pixels(VImage image,
       image.width() * 8, QImage::Format_RGBA64,
       [](void *buffer) { g_free(buffer); }, data);
 }
+static VImage imageFromPixels(const QImage &pixels);
+// Turns a finished preview upright (EXIF orientation 2–8). The JPEG preview is
+// read sequentially, and turning it earlier would read rows out of order,
+// which libvips refuses ("out of order read"). Turning the reduced result in
+// memory also keeps the decode streaming into the colour transform.
+static QImage turnedPixels(const QImage &image, int orientation,
+                           const std::shared_ptr<std::atomic_bool> &token) {
+  if (orientation <= 1 || image.isNull())
+    return image;
+  auto source = imageFromPixels(image).copy();
+  source.set(VIPS_META_ORIENTATION, orientation);
+  return pixels(source.autorot(), token);
+}
 static VImage imageFromPixels(const QImage &pixels) {
   auto owner = std::make_unique<QImage>(pixels);
   auto image = vips_image_new_from_memory(
@@ -522,6 +535,7 @@ Info Document::open(const QString &path, const QString &profile,
   }
   VImage preview;
   PreviewCache entry;
+  int turn = 1; // EXIF orientation still to apply to the JPEG preview
 
   if (!raw && jpeg) {
     int shrink = 1;
@@ -529,12 +543,14 @@ Info Document::open(const QString &path, const QString &profile,
            std::max(original.width(), original.height()) / (shrink * 2) >=
                previewEdge)
       shrink *= 2;
-    preview = uprightFromSequential(
+    preview = withExifOrientation(
         VImage::jpegload(QFile::encodeName(path).constData(),
                          VImage::option()
                              ->set("shrink", shrink)
                              ->set("access", VIPS_ACCESS_SEQUENTIAL)
                              ->set("fail_on", VIPS_FAIL_ON_ERROR)));
+    // Stays in the stored orientation until it is in memory (turnedPixels).
+    turn = exifOrientation(preview);
     QString ignored;
     preview = displayImage(preview, profile, ignored);
     int previewLevel = int(std::log2(shrink));
@@ -545,13 +561,16 @@ Info Document::open(const QString &path, const QString &profile,
     shrink = int(std::ldexp(1.0, previewLevel));
     int w = std::max(1, int(std::round(original.width() / double(shrink))));
     int h = std::max(1, int(std::round(original.height() / double(shrink))));
+    if (turn >= 5) // `original` is upright; the preview is still on its side
+      std::swap(w, h);
     if (preview.width() != w || preview.height() != h)
       preview = preview.resize(
           double(w) / preview.width(),
           VImage::option()->set("vscale", double(h) / preview.height()));
     if (quint64(preview.width()) * preview.height() * 8 <=
         256ULL * 1024 * 1024) {
-      entry.levelImage = pixels(preview, cancel);
+      entry.levelImage = turnedPixels(pixels(preview, cancel), turn, cancel);
+      turn = 1;
       entry.level = previewLevel;
       preview = imageFromPixels(entry.levelImage);
       levels[previewLevel] = preview;
@@ -583,7 +602,9 @@ Info Document::open(const QString &path, const QString &profile,
         ratio, VImage::option()->set("kernel", VIPS_KERNEL_LANCZOS3));
   if (cancel->load())
     fail("Anulowano");
-  auto result = entry.level >= 0 ? entry.levelImage : pixels(preview, cancel);
+  auto result = entry.level >= 0
+                    ? entry.levelImage
+                    : turnedPixels(pixels(preview, cancel), turn, cancel);
   entry.display = result;
   entry.info = {{original.width(), original.height()}, note, result};
   // Display and reduced pyramid share the same allocation through QImage.
