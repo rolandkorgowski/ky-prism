@@ -8,6 +8,7 @@
 #include "language.h"
 #include "library_pane.h"
 #include "local_path.h"
+#include "media_types.h"
 #include "nvjpeg_backend.h"
 #include "photo_view.h"
 #include "print.h"
@@ -17,6 +18,7 @@
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
+#include "video_view.h"
 #include "window_control.h"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -113,6 +115,10 @@ struct PrismWindow::Impl : QObject {
   std::vector<GtkWidget *> sortButtons;
   std::vector<TabWidgets> tabWidgets;
   std::unique_ptr<PhotoView> view, compareView;
+  // Created on the first video; photo-only sessions never start GStreamer.
+  std::unique_ptr<VideoView> videoView;
+  // Toolbar controls that act on a photograph (off while a video shows).
+  std::vector<GtkWidget *> photoOnlyControls;
   PhotoView *selectedView = nullptr;
   std::unique_ptr<LibraryPane> libraryPane;
   ThumbnailCache *thumbnails = nullptr;
@@ -138,6 +144,36 @@ struct PrismWindow::Impl : QObject {
     PrismSettings::saveSmoothZoom(PrismSettings::appearanceFile(), enabled);
     setStatus(enabled ? "Wygładzanie pikseli w powiększeniu: włączone."
                       : "Ostre piksele w powiększeniu (domyślne).");
+  }
+  GtkWidget *videoToggle = nullptr;
+  // Off: photos only, as before videos existed — the library and the arrows
+  // pass videos over, a shown video closes and nothing starts ffmpeg or
+  // GStreamer. Saved in appearance.json; on by default.
+  void setVideoPreview(bool enabled) {
+    if (videoToggle &&
+        gtk_check_button_get_active(GTK_CHECK_BUTTON(videoToggle)) != enabled) {
+      syncingUi = true;
+      gtk_check_button_set_active(GTK_CHECK_BUTTON(videoToggle), enabled);
+      syncingUi = false;
+    }
+    const bool changed = MediaTypes::videosEnabled() != enabled;
+    MediaTypes::setVideosEnabled(enabled);
+    PrismSettings::saveVideoPreview(PrismSettings::appearanceFile(), enabled);
+    if (changed) {
+      if (!enabled && videoShown())
+        closePhotoPane(false);
+      // Queued video thumbnails never start; the library asks again for
+      // what it still shows.
+      if (!enabled && thumbnails)
+        thumbnails->discardRequests();
+      // List the folder again, with or without the videos.
+      scanDirectory.clear();
+      scanSiblings();
+      if (libraryPane)
+        libraryPane->refresh();
+    }
+    setStatus(enabled ? "Podgląd filmów: włączony."
+                      : "Podgląd filmów: wyłączony — widać tylko zdjęcia.");
   }
   GtkWidget *photoMenu = nullptr, *menuCopy = nullptr, *menuPath = nullptr,
             *menuExport = nullptr, *menuPrint = nullptr, *menuHeart = nullptr,
@@ -226,9 +262,60 @@ struct PrismWindow::Impl : QObject {
   QString activePhoto() const {
     return activeView() == compareView.get() ? comparedPath : path;
   }
-  void showPage(bool welcome) {
+  enum class Page { Welcome, Photos, Video };
+  void showPage(Page page) {
+    // Leaving the video page always tears its pipeline down.
+    if (page != Page::Video && videoView)
+      videoView->stop();
     gtk_stack_set_visible_child_name(GTK_STACK(stage),
-                                     welcome ? "welcome" : "photos");
+                                     page == Page::Welcome  ? "welcome"
+                                     : page == Page::Photos ? "photos"
+                                                            : "video");
+    const bool photo = page != Page::Video;
+    for (auto *control : photoOnlyControls)
+      gtk_widget_set_sensitive(control, photo);
+  }
+  void showPage(bool welcome) {
+    showPage(welcome ? Page::Welcome : Page::Photos);
+  }
+  bool videoShown() const {
+    return stage && Gx::qs(gtk_stack_get_visible_child_name(GTK_STACK(stage))) ==
+                        "video";
+  }
+  void ensureVideoView() {
+    if (videoView)
+      return;
+    videoView = std::make_unique<VideoView>(window);
+    videoView->status = [this](const QString &text) {
+      if (!isShuttingDown && videoShown())
+        setStatus(text);
+    };
+    videoView->metadata = [this](const QString &text) {
+      if (isShuttingDown || !videoShown())
+        return;
+      leftMetadata = text;
+      Ui::metadata(exifText, text);
+    };
+    gtk_stack_add_named(GTK_STACK(stage), videoView->widget(), "video");
+    // Capture phase: the player's own controls never take the arrows, so
+    // they switch files as on a photo; Shift+arrows seek instead of panning.
+    auto *canvas = videoView->focusWidget();
+    auto key = [&](guint keyval, GdkModifierType modifiers, Gx::Callback run) {
+      Gx::shortcut(canvas, keyval, modifiers, std::move(run), true);
+    };
+    for (guint previous : {GDK_KEY_Left, GDK_KEY_Page_Up})
+      key(previous, Gx::NoModifier, [this] { navigate(-1); });
+    for (guint next : {GDK_KEY_Right, GDK_KEY_Page_Down})
+      key(next, Gx::NoModifier, [this] { navigate(1); });
+    key(GDK_KEY_space, Gx::NoModifier, [this] { videoView->togglePlay(); });
+    key(GDK_KEY_k, Gx::NoModifier, [this] { videoView->togglePlay(); });
+    key(GDK_KEY_Left, Gx::Shift, [this] { videoView->seekBy(-5); });
+    key(GDK_KEY_Right, Gx::Shift, [this] { videoView->seekBy(5); });
+    key(GDK_KEY_Left, Gx::CtrlShift, [this] { videoView->seekBy(-30); });
+    key(GDK_KEY_Right, Gx::CtrlShift, [this] { videoView->seekBy(30); });
+    key(GDK_KEY_m, Gx::NoModifier, [this] { videoView->toggleMute(); });
+    for (guint remove : {GDK_KEY_Delete, GDK_KEY_KP_Delete})
+      key(remove, Gx::NoModifier, [this] { trashPhoto(); });
   }
   bool welcomeShown() const {
     return Gx::qs(gtk_stack_get_visible_child_name(GTK_STACK(stage))) ==
@@ -403,8 +490,21 @@ struct PrismWindow::Impl : QObject {
       browse(name);
       return;
     }
+    if (MediaTypes::isVideo(name) && !MediaTypes::videosEnabled()) {
+      setStatus("Podgląd filmów jest wyłączony — włącz go w oknie Wygląd "
+                "(Ctrl+Alt+O).");
+      if (path.isEmpty() && comparedPath.isEmpty()) {
+        showPage(true);
+        setTitles({});
+      }
+      return;
+    }
     browse(QFileInfo(name).absolutePath());
     path = QDir::cleanPath(QFileInfo(name).absoluteFilePath());
+    if (MediaTypes::isVideo(path)) {
+      openVideo(focusPhoto);
+      return;
+    }
     const bool restoringPrimary = !gtk_widget_get_visible(primaryPanel);
     gtk_widget_set_visible(primaryPanel, TRUE);
     if (restoringPrimary && !comparedPath.isEmpty())
@@ -427,6 +527,45 @@ struct PrismWindow::Impl : QObject {
     libraryPane->select(path);
     if (focusPhoto)
       gtk_widget_grab_focus(view->focusWidget());
+    updateStorage();
+    scanSiblings();
+  }
+  // A video takes the whole stage: a comparison ends, the photo engine lets go
+  // of its pictures and nothing is prefetched.
+  void openVideo(bool focus) {
+    if (!comparedPath.isEmpty()) {
+      comparedPath.clear();
+      rightMetadata.clear();
+      compareView->release();
+      gtk_widget_set_visible(comparePanel, FALSE);
+    }
+    gtk_widget_set_visible(primaryPanel, TRUE);
+    gtk_widget_set_visible(primaryCaptionBar, FALSE);
+    view->release();
+    leftMetadata.clear();
+    // A photo still loading never reports back now: thumbnails resume.
+    leftLoading = rightLoading = false;
+    thumbnails->setPaused(false);
+    prefetchDelay.stop();
+    prefetch->cancel();
+    prefetchSignature.clear();
+    selectedView = view.get();
+    setHeart(false);
+    gtk_widget_set_sensitive(heartButton, FALSE);
+    gtk_label_set_text(GTK_LABEL(percent), "");
+    ensureVideoView();
+    showPage(Page::Video);
+    const QString name8 = QFileInfo(path).fileName();
+    setTitles(name8);
+    Ui::metadata(exifText, "Odczyt metadanych…");
+    videoView->open(path);
+    setTabLabel(activeTabIndex, name8);
+    if (activeTabIndex < int(tabWidgets.size()))
+      gtk_widget_set_tooltip_text(tabWidgets[size_t(activeTabIndex)].box,
+                                  Gx::u8(path).constData());
+    libraryPane->select(path);
+    if (focus)
+      gtk_widget_grab_focus(videoView->focusWidget());
     updateStorage();
     scanSiblings();
   }
@@ -454,6 +593,10 @@ struct PrismWindow::Impl : QObject {
     trashNotice.clear();
     if (!validLocalPath(name) || !QFileInfo(name).isFile())
       return;
+    if (MediaTypes::isVideo(name) || videoShown()) {
+      setStatus("Porównanie działa tylko dla zdjęć.");
+      return;
+    }
     const bool startingPair = !gtk_widget_get_visible(comparePanel) ||
                               !gtk_widget_get_visible(primaryPanel);
     comparedPath = QDir::cleanPath(QFileInfo(name).absoluteFilePath());
@@ -481,6 +624,10 @@ struct PrismWindow::Impl : QObject {
     const auto selected = selectedPhotos();
     if (selected.size() >= 2) {
       const auto first = selected.first(), second = selected.at(1);
+      if (MediaTypes::isVideo(first) || MediaTypes::isVideo(second)) {
+        setStatus("Porównanie działa tylko dla zdjęć.");
+        return;
+      }
       open(first);
       showComparison(second);
       return;
@@ -554,6 +701,12 @@ struct PrismWindow::Impl : QObject {
       const auto next = siblings.at(j);
       if (!QFileInfo(next).isFile())
         continue;
+      // The right pane of a comparison shows photos only; with the video
+      // preview off no pane does.
+      if (MediaTypes::isVideo(next) &&
+          (!MediaTypes::videosEnabled() ||
+           (comparing() && activeView() == compareView.get())))
+        continue;
       if (activeView() == compareView.get())
         showComparison(next);
       else
@@ -626,8 +779,10 @@ struct PrismWindow::Impl : QObject {
     tabWidgets.push_back(tab);
   }
   void focusShownPhoto() {
-    if (!isShuttingDown && !welcomeShown() && !activePhoto().isEmpty())
-      gtk_widget_grab_focus(activeView()->focusWidget());
+    if (isShuttingDown || welcomeShown() || activePhoto().isEmpty())
+      return;
+    gtk_widget_grab_focus(videoShown() ? videoView->focusWidget()
+                                       : activeView()->focusWidget());
   }
   // An arrow that the focused control does not use itself (any button, the
   // welcome page, ↑/↓ on the photo, the keypad arrows, nothing focused)
@@ -770,10 +925,7 @@ struct PrismWindow::Impl : QObject {
     scan.setFuture(QtConcurrent::run(&scanPool, [dir, cancelled] {
       QStringList list;
       QDirIterator it(dir, QDir::Files | QDir::Readable);
-      QRegularExpression supported(
-          "\\.(jpe?g|tiff?|png|webp|heic|heif|hif|avif|raw|cr[23]|fff|nef|nrw|"
-          "arw|dng|raf|rw2|orf|pef|srw|3fr|iiq|kdc|mos)$",
-          QRegularExpression::CaseInsensitiveOption);
+      const auto &supported = MediaTypes::mediaPattern();
       int entries = 0;
       while (!cancelled->load() && it.hasNext() && entries++ < 50000) {
         const QString p = it.next();
@@ -787,7 +939,7 @@ struct PrismWindow::Impl : QObject {
   }
   void prefetchNeighbors() {
     if (isShuttingDown || !visibleNow() || path.isEmpty() || leftLoading ||
-        rightLoading)
+        rightLoading || videoShown())
       return;
     if (view->busy() || compareView->busy()) {
       prefetchDelay.start();
@@ -1071,7 +1223,7 @@ struct PrismWindow::Impl : QObject {
   QStringList photosToPrint() const {
     QStringList result;
     for (const auto &path : selectedPhotos())
-      if (QFileInfo(path).isFile())
+      if (QFileInfo(path).isFile() && !MediaTypes::isVideo(path))
         result.append(path);
     return result;
   }
@@ -1219,7 +1371,7 @@ struct PrismWindow::Impl : QObject {
   // Keyboard (Menu key, Shift+F10): the menu opens near the photo's centre.
   void showPhotoMenuFromKeyboard() {
     auto *target = activeView();
-    if (!target || welcomeShown())
+    if (!target || welcomeShown() || videoShown())
       return;
     showPhotoMenu(target, gtk_widget_get_width(target->widget()) / 2.0,
                   gtk_widget_get_height(target->widget()) / 3.0);
@@ -1486,6 +1638,26 @@ struct PrismWindow::Impl : QObject {
                              "ostrym kwadratem. Włączone: przejścia między pikselami\n"
                              "są wygładzane. Same piksele zdjęcia się nie zmieniają.",
                              "prism-dim"));
+    // Videos: on by default; off, ky-prism is a photo viewer only.
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box), Ui::label("Filmy", "prism-title"));
+    videoToggle = gtk_check_button_new();
+    gtk_check_button_set_child(GTK_CHECK_BUTTON(videoToggle),
+                               Ui::label("Podgląd filmów"));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(videoToggle),
+                                MediaTypes::videosEnabled());
+    Gx::on(videoToggle, "toggled", [this] {
+      if (!syncingUi)
+        setVideoPreview(
+            gtk_check_button_get_active(GTK_CHECK_BUTTON(videoToggle)));
+    });
+    gtk_box_append(GTK_BOX(box), videoToggle);
+    gtk_box_append(GTK_BOX(box),
+                   Ui::label("Włączone (domyślnie): filmy są w bibliotece i przy\n"
+                             "strzałkach, z miniaturą i czasem, i grają w oknie.\n"
+                             "Wyłączone: tylko zdjęcia; program nie uruchamia\n"
+                             "ffmpeg ani GStreamera.",
+                             "prism-dim"));
     gtk_popover_set_child(GTK_POPOVER(opacityPopover), box);
     return opacityPopover;
   }
@@ -1587,6 +1759,7 @@ struct PrismWindow::Impl : QObject {
     auto *clipboard = tool(work, "clipboard", "",
                            "Kopiuj zdjęcie do schowka • Ctrl+C", "copyImage");
     Ui::accessible(clipboard, "Kopiuj zdjęcie do schowka");
+    photoOnlyControls.push_back(clipboard);
     auto *exportButton =
         tool(work, "export", "",
              "Eksportuj kopię pliku — wybierz miejsce i nazwę • Ctrl+E",
@@ -1596,6 +1769,7 @@ struct PrismWindow::Impl : QObject {
         work, "print", "",
         "Drukuj — drukarka, papier, rozmiar, kolor i jakość • Ctrl+P", "print");
     Ui::accessible(printButton, "Drukuj zdjęcia");
+    photoOnlyControls.push_back(printButton);
     auto *copy = tool(
         work, "copyFiles", "",
         "Kopiuj zaznaczone zdjęcia • Ctrl+Shift+C • Ctrl/Shift: wiele plików",
@@ -1606,6 +1780,7 @@ struct PrismWindow::Impl : QObject {
                          "Porównaj dwa zdjęcia obok siebie • Ctrl+Shift+P",
                          "compare");
     Ui::accessible(compare, "Porównaj dwa zdjęcia");
+    photoOnlyControls.push_back(compare);
     tool(work, "duplicates", "", "Znajdź duplikaty • Ctrl+Shift+D",
          "duplicates");
     gtk_box_append(GTK_BOX(bar), work);
@@ -1625,6 +1800,7 @@ struct PrismWindow::Impl : QObject {
              "Rozdzielczość 1:1 • Ctrl+1 • przeciągnij, aby przesuwać",
              "actual");
     Ui::accessible(actual, "Oryginalna rozdzielczość 1:1");
+    photoOnlyControls.push_back(zoom);
     gtk_box_append(GTK_BOX(bar), zoom);
 
     auto *marks = group();
@@ -1937,6 +2113,9 @@ struct PrismWindow::Impl : QObject {
     a["export"] = [this] { exportPhoto(); };
     a["print"] = [this] { startPrint(); };
     a["smoothZoom"] = [this] { setSmoothZoom(!smoothZoom); };
+    a["videoPreview"] = [this] {
+      setVideoPreview(!MediaTypes::videosEnabled());
+    };
     a["photoMenu"] = [this] { showPhotoMenuFromKeyboard(); };
     a["duplicates"] = [this] { showFileDialog(true); };
     a["trashPhoto"] = [this] { trashPhoto(); };
@@ -2118,7 +2297,8 @@ struct PrismWindow::Impl : QObject {
     QObject::connect(favorites, &Favorites::error, this,
                      [this](const QString &text) { setStatus(text); });
     QObject::connect(favorites, &Favorites::working, this, [this](bool busy) {
-      gtk_widget_set_sensitive(heartButton, !busy && !activePhoto().isEmpty());
+      gtk_widget_set_sensitive(heartButton, !busy && !activePhoto().isEmpty() &&
+                                                !videoShown());
       gtk_widget_set_visible(cancelFavorite, busy);
     });
     QObject::connect(
@@ -2210,6 +2390,8 @@ struct PrismWindow::Impl : QObject {
     });
 
     view->status = [this](const QString &text) {
+      if (videoShown())
+        return;
       if (!isShuttingDown && text.startsWith("Gotowe"))
         prefetchDelay.start();
       if (restoreTrashNotice(text))
@@ -2228,6 +2410,8 @@ struct PrismWindow::Impl : QObject {
       loadingChanged(false, value);
     };
     view->metadata = [this](const QString &text) {
+      if (videoShown())
+        return;
       leftMetadata = text;
       if (activeView() == view.get())
         Ui::metadata(exifText, text);
@@ -3107,6 +3291,8 @@ struct PrismWindow::Impl : QObject {
       compareView->stop();
     if (view)
       view->stop();
+    if (videoView)
+      videoView->stop();
     if (favorites)
       favorites->stopWork();
     maximizeTimeout.stop();
@@ -3117,6 +3303,9 @@ struct PrismWindow::Impl : QObject {
 
 PrismWindow::PrismWindow(const QString &displayProfile) : d(new Impl(this)) {
   d->profile = displayProfile;
+  // Before the window is built: the library lists by this switch.
+  MediaTypes::setVideosEnabled(
+      PrismSettings::storedVideoPreview(PrismSettings::appearanceFile()));
   d->build();
 }
 PrismWindow::~PrismWindow() {
@@ -3151,6 +3340,8 @@ PrismWindow::~PrismWindow() {
   d->favorites->shutdown();
   d->compareView.reset();
   d->view.reset();
+  // The player lets go of its stream while its widgets still exist.
+  d->videoView.reset();
   if (d->window)
     gtk_window_destroy(d->window);
   d->window = nullptr;
@@ -3209,6 +3400,14 @@ bool PrismWindow::trigger(const QString &action) {
   const auto it = d->actionMap.constFind(action);
   if (it == d->actionMap.cend())
     return false;
+  // One gate for the toolbar, the menus and the shortcuts alike.
+  static const QSet<QString> photoOnly{"copyImage", "print",   "compare",
+                                       "zoomIn",    "zoomOut", "fit",
+                                       "actual",    "heart",   "smoothZoom"};
+  if (d->videoShown() && photoOnly.contains(action)) {
+    d->setStatus("Ta funkcja działa tylko dla zdjęć.");
+    return false;
+  }
   const auto run = *it;
   run();
   return true;
@@ -3244,6 +3443,8 @@ bool PrismWindow::exifVisible() const {
 }
 bool PrismWindow::compareVisible() const { return d->comparing(); }
 bool PrismWindow::welcomeVisible() const { return d->welcomeShown(); }
+bool PrismWindow::videoVisible() const { return d->videoShown(); }
+VideoView *PrismWindow::videoView() const { return d->videoView.get(); }
 bool PrismWindow::heartSelected() const { return d->heartIsSelected; }
 bool PrismWindow::bookmarkChecked() const {
   return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(d->bookmarkStar));

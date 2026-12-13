@@ -8,8 +8,12 @@ exactly as it is: colour-managed, pixel-exact at 1:1, never filtered.
 ## Installation
 
 You need a desktop system with **GTK ≥ 4.12** and **Qt ≥ 6.4**. That covers
-Ubuntu 24.04 or newer, Debian 13, Fedora 40 or newer, Arch Linux and its
-derivatives (Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15 and OpenBSD 7.6+.
+Ubuntu 24.04 or newer, Debian 13, Fedora 40 or newer, RHEL 10 (also
+AlmaLinux, Rocky Linux and CentOS Stream 10), Arch Linux and its derivatives
+(Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15 and OpenBSD 7.6+ (also 8.0).
+Video preview needs `ffmpeg` and GStreamer; the installer adds them in a
+separate step that never stops the installation, and photos work without
+them.
 
 The installer works under your own account, in `~/.local`. It asks for your
 password (`sudo`, or `doas` on OpenBSD) only to install missing build
@@ -39,6 +43,25 @@ git clone https://github.com/rolandkorgowski/ky-prism.git
 cd ky-prism
 ./run.sh install
 ```
+
+### RHEL 10, AlmaLinux, Rocky Linux, CentOS Stream 10
+
+```bash
+sudo dnf install git python3
+```
+
+```bash
+git clone https://github.com/rolandkorgowski/ky-prism.git
+cd ky-prism
+./run.sh install --repozytoria
+```
+
+`--repozytoria` is your consent to enable CRB, EPEL (LibRaw) and Remi-safe
+(libvips, which neither RHEL nor EPEL 10 has). The signing keys are checked
+against their published fingerprints before anything is imported. Without
+the option the installer only prints the commands. HEIC photos and H.264/HEVC
+videos need RPM Fusion, which is never added automatically (see
+`docs/INSTALACJA.md`).
 
 ### Arch Linux, Omarchy, Manjaro, EndeavourOS
 
@@ -209,6 +232,15 @@ To see what is missing without installing anything:
   by libheif: HEIC needs its libde265 plugin (Ubuntu/Debian package
   `libheif-plugin-libde265`, installed by `./run.sh install` on a fresh
   system), AVIF needs dav1d or aom.
+- Videos (MP4, MOV, M4V, MPEG, MKV, WebM, AVI, WMV, 3GP) next to the photos:
+  the library shows a frame with ▶ and the duration, ← / → walk photos and
+  videos alike, and a video plays in the window with GTK's own player
+  (GStreamer, NVIDIA NVDEC first when present). Thumbnails come from
+  `ffmpeg` run as a separate, time- and memory-limited process, so a broken
+  or hostile file can at most stay without a thumbnail. Space plays/pauses,
+  Shift+← / → seek 5 s, M mutes. Video preview is on by default and can be
+  switched off in the Appearance panel (`Ctrl+Alt+O`): ky-prism then shows
+  photos only and never starts ffmpeg or GStreamer.
 - Mouse: the wheel zooms; a horizontal wheel (e.g. the thumb wheel of a
   Logitech MX Master) or a sideways touchpad swipe moves an enlarged photo
   left and right; the side buttons go back / forward through the folder

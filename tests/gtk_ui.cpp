@@ -19,6 +19,8 @@
 #include "print_layout.h"
 #include "settings.h"
 #include "theme.h"
+#include "video_source.h"
+#include "video_view.h"
 #include "window.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -27,6 +29,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLibraryInfo>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QStorageInfo>
 #include <QTemporaryDir>
@@ -1858,6 +1861,122 @@ void closeWhileTrashAsked(const QString &work) {
             !QFileInfo::exists(trash + "/files/z.jpg") && !window.movingToTrash(),
         "closing while asking about the trash moves nothing");
 }
+// Videos: GTK's player on its own page, made only for the first video; the
+// arrows walk photos and videos alike; photo-only actions refuse; leaving
+// the page tears the player down; a file that is not a video never plays.
+void videoScenario(const QString &work) {
+  const QString ffmpeg = VideoSource::ffmpeg();
+  if (ffmpeg.isEmpty() || VideoSource::ffprobe().isEmpty()) {
+    std::cout << "Pominięto filmy: brak ffmpeg/ffprobe" << std::endl;
+    return;
+  }
+  const QString dir = work + "/filmy";
+  QDir().mkpath(dir);
+  solid(dir + "/a.jpg", 32, 24, {200, 10, 10});
+  solid(dir + "/c.jpg", 32, 24, {10, 10, 200});
+  QProcess encode;
+  encode.start(ffmpeg, {"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=160x90:rate=25:duration=3", "-an",
+                        "-c:v", "mpeg4", dir + "/b.mp4"});
+  check(encode.waitForFinished(60000) && encode.exitCode() == 0,
+        "video fixture written");
+  {
+    QFile fake(dir + "/d.mp4");
+    check(fake.open(QIODevice::WriteOnly), "fake video fixture");
+    fake.write("#EXTM3U\nhttp://127.0.0.1:9/x.ts\n");
+  }
+  PrismWindow window;
+  window.show();
+  auto *gtkWindow = window.window();
+  waitFor([&] { return gtk_widget_get_mapped(GTK_WIDGET(gtkWindow)); },
+          "video window mapped");
+  window.open(dir + "/a.jpg");
+  waitFor([&] { return !window.primaryView()->busy() &&
+                       window.statusText().startsWith("Gotowe"); },
+          "photo before the video");
+  check(!window.videoView(), "no player before the first video");
+  window.trigger("next");
+  waitFor([&] { return window.videoVisible() && window.videoView() &&
+                       window.videoView()->loaded(); },
+          "video opened by the arrow");
+  check(window.currentPhoto() == dir + "/b.mp4", "video is the current file");
+  waitFor([&] { return window.videoView()->playing(); }, "video plays");
+  for (const char *action : {"copyImage", "print", "compare", "zoomIn", "fit",
+                             "heart"})
+    check(!window.trigger(action) &&
+              window.statusText() == "Ta funkcja działa tylko dla zdjęć.",
+          "photo-only action refused on a video");
+  check(window.trigger("exif") && window.exifVisible(), "EXIF panel opens");
+  waitFor([&] { return window.metadataText().contains("3:00") ||
+                       window.metadataText().contains("0:03"); },
+          "video facts in the information panel");
+  window.trigger("exif");
+  auto *player = window.videoView()->focusWidget();
+  check(boundKey(player, GDK_KEY_space), "Space bound on the player");
+  waitFor([&] { return !window.videoView()->playing(); }, "Space pauses");
+  check(boundKey(player, GDK_KEY_Right, GDK_SHIFT_MASK), "Shift+Right seeks");
+  check(boundKey(player, GDK_KEY_Right), "Right arrow on the player");
+  waitFor([&] { return !window.videoVisible() &&
+                       window.currentPhoto() == dir + "/c.jpg"; },
+          "the arrow leaves the video for the next photo");
+  check(!window.videoView()->loaded() && window.videoView()->path().isEmpty(),
+        "player torn down after leaving the video");
+  window.trigger("previous");
+  waitFor([&] { return window.videoVisible() && window.videoView()->loaded(); },
+          "back to the video");
+  window.showComparison(dir + "/c.jpg");
+  check(!window.compareVisible(), "no comparison next to a video");
+  window.open(dir + "/d.mp4");
+  waitFor([&] { return !window.videoView()->errorText().isEmpty(); },
+          "playlist disguised as a video refused");
+  check(!window.videoView()->loaded(), "refused file never reaches the player");
+  window.open(dir + "/a.jpg");
+  waitFor([&] { return !window.videoVisible() &&
+                       window.statusText().startsWith("Gotowe"); },
+          "photo again after videos");
+  // The "video preview" switch (Appearance window): on by default; off, a
+  // photo viewer only — the shown video closes, the arrows and the library
+  // pass videos over and opening one is refused. Saved for the next start.
+  const QString settingsFile = PrismSettings::appearanceFile();
+  check(PrismSettings::storedVideoPreview(settingsFile), "video preview on by default");
+  auto *library = window.library();
+  window.browse(dir);
+  waitFor([&] { return !library->scanning() && library->names().contains("b.mp4"); },
+          "library lists the video");
+  window.open(dir + "/b.mp4");
+  waitFor([&] { return window.videoVisible(); }, "video before the switch");
+  check(window.trigger("videoPreview"), "video preview switched off");
+  check(!window.videoVisible() && window.currentPhoto().isEmpty(),
+        "switching off closes the shown video");
+  check(!window.videoView()->loaded(), "player released when switched off");
+  check(!PrismSettings::storedVideoPreview(settingsFile), "switch saved off");
+  waitFor([&] { return !library->scanning() && library->count() > 0 &&
+                       !library->names().contains("b.mp4") &&
+                       library->names().contains("c.jpg"); },
+          "library without videos");
+  window.open(dir + "/a.jpg");
+  waitFor([&] { return !window.primaryView()->busy() &&
+                       window.statusText().startsWith("Gotowe"); },
+          "photo with the video preview off");
+  window.trigger("next");
+  waitFor([&] { return window.currentPhoto() == dir + "/c.jpg"; },
+          "the arrow passes the video over");
+  check(!window.videoVisible(), "no video page while switched off");
+  window.open(dir + "/b.mp4");
+  check(!window.videoVisible() && window.currentPhoto() == dir + "/c.jpg" &&
+            window.statusText().contains("Podgląd filmów jest wyłączony"),
+        "opening a video is refused while switched off");
+  check(window.trigger("videoPreview") &&
+            PrismSettings::storedVideoPreview(settingsFile),
+        "video preview switched on again");
+  waitFor([&] { return !library->scanning() && library->names().contains("b.mp4"); },
+          "library lists the video again");
+  window.trigger("previous");
+  waitFor([&] { return window.videoVisible() && window.videoView()->loaded(); },
+          "the arrow reaches the video again");
+  window.close();
+  std::cout << "Filmy: scenariusz wykonany" << std::endl;
+}
 // README picture: English UI, thumbnails of PHOTOS, the first photo open.
 void readmeShot(const QString &photos, const QString &out) {
   PrismWindow window;
@@ -2276,6 +2395,7 @@ int main(int argc, char **argv) {
     Theme::install();
     scenario(photos, home.path() + "/config", home.path() + "/work");
     closeWhileTrashAsked(home.path() + "/work");
+    videoScenario(home.path() + "/work");
     // Repeated construction/destruction: no worker or widget outlives a window.
     for (int i = 0; i < 3; ++i) {
       PrismWindow window;

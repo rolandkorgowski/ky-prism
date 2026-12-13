@@ -37,7 +37,7 @@ działają jak dotąd.
 | Ctrl+Shift+C | Kopiuj zaznaczone pliki; bez zaznaczenia bieżące zdjęcie |
 | Ctrl+Shift+D | Wyszukiwanie duplikatów |
 | Ctrl+I | Pokaż / ukryj EXIF |
-| Ctrl+Alt+O | Wygląd: suwak krycia interfejsu (strzałki ←/→, PageUp/PageDown) i przełącznik „Wygładzaj piksele w powiększeniu” (domyślnie wyłączony: ostre piksele od 100 %); Esc zamyka |
+| Ctrl+Alt+O | Wygląd: suwak krycia interfejsu (strzałki ←/→, PageUp/PageDown) przełącznik „Wygładzaj piksele w powiększeniu” (domyślnie wyłączony: ostre piksele od 100 %) i przełącznik „Podgląd filmów” (domyślnie włączony); Esc zamyka |
 | Ctrl+M | Maksymalizuj / przywróć okno |
 | F11 / Esc | Pełny ekran / wyjdź z pełnego ekranu |
 | Ctrl++ / Ctrl+− | Zoom do środka widoku |
@@ -197,3 +197,10 @@ i w menu pliku w bibliotece: do schowka trafia sam tekst pełnej ścieżki.
 
 0.17: biblioteka i strzałki ← / → obejmują też WebP, HEIC/HEIF i AVIF;
 pionowe JPEG z iPhone'a otwierają się bez czarnego ekranu.
+
+Po 0.17 (filmy): ← / → przełączają zdjęcia i filmy w jednym ciągu. Na filmie:
+Spacja lub K — odtwarzaj / pauza, Shift+← / → — 5 s do tyłu / do przodu,
+Ctrl+Shift+← / → — 30 s, M — wycisz, Delete — do kosza (po potwierdzeniu).
+Zoom, kopiowanie obrazu, druk, porównanie i ulubione działają tylko dla zdjęć.
+Podgląd filmów można wyłączyć w okienku Wygląd (`Ctrl+Alt+O`, przełącznik
+„Podgląd filmów”, domyślnie włączony): wtedy program pokazuje tylko zdjęcia.

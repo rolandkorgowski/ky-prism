@@ -647,7 +647,9 @@ AboutDialog::AboutDialog(GtkWindow *parent) : d(new Impl) {
       {"Delete (fokus na zdjęciu)",
        "Przenieś wyświetlone zdjęcie do kosza — zawsze po potwierdzeniu"},
       {"Ctrl+I", "Pokaż / ukryj EXIF"},
-      {"Ctrl+Alt+O", "Wygląd: krycie interfejsu i wygładzanie pikseli w powiększeniu"},
+      {"Ctrl+Alt+O",
+       "Wygląd: krycie interfejsu, wygładzanie pikseli w powiększeniu, "
+       "podgląd filmów"},
       {"Ctrl+M", "Maksymalizuj / przywróć okno"},
       {"F11 / Esc", "Pełny ekran / wyjdź z pełnego ekranu"},
       {"Ctrl++ / Ctrl+−", "Przybliż / oddal"},
@@ -655,6 +657,11 @@ AboutDialog::AboutDialog(GtkWindow *parent) : d(new Impl) {
       {"← / → lub PageUp / PageDown",
        "Poprzednie / następne zdjęcie (fokus na zdjęciu, np. po kliknięciu "
        "pliku w bibliotece)"},
+      {"Spacja / K (film)", "Odtwarzaj / pauza"},
+      {"Shift+← / Shift+→ (film)", "Przewiń o 5 s do tyłu / do przodu"},
+      {"Ctrl+Shift+← / Ctrl+Shift+→ (film)",
+       "Przewiń o 30 s do tyłu / do przodu"},
+      {"M (film)", "Wycisz / włącz dźwięk"},
       {"F / 1 / + / −", "Dopasuj / 1:1 / zoom (fokus na zdjęciu)"},
       {"Kółko myszy na zdjęciu", "Przybliż / oddal"},
       {"Kółko poziome na zdjęciu (np. kciukowe)",

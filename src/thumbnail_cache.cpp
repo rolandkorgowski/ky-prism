@@ -6,6 +6,8 @@
 #include "exif_orientation.h"
 #include "raster_source.h"
 #include "thumbnail_disk.h"
+#include "media_types.h"
+#include "video_source.h"
 #include <QDateTime>
 #include <QFile>
 #include <QFutureWatcher>
@@ -314,6 +316,11 @@ ThumbnailCache::ThumbnailCache(QObject *parent)
   workers = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
   pool.setMaxThreadCount(workers);
   pool.setThreadPriority(QThread::LowPriority);
+  // Each video job is a single-threaded ffmpeg child; two at most, and only
+  // on machines with many cores.
+  videoWorkers = std::clamp(QThread::idealThreadCount() / 8, 1, 2);
+  videoPool.setMaxThreadCount(videoWorkers);
+  videoPool.setThreadPriority(QThread::LowPriority);
   pumpDelay.setSingleShot(true);
   changeDelay.setSingleShot(true);
   changeDelay.setInterval(16);
@@ -324,20 +331,23 @@ ThumbnailCache::~ThumbnailCache() {
   clearRequests(true);
   for (auto watcher : findChildren<QFutureWatcherBase *>())
     watcher->disconnect(this);
+  // Cancelled children are killed within a polling interval (25 ms).
   pool.waitForDone();
+  videoPool.waitForDone();
 }
 void ThumbnailCache::notify() {
   if (active && !changeDelay.isActive())
     changeDelay.start();
 }
-void ThumbnailCache::clearRequests(bool cancelRunning) {
+void ThumbnailCache::clearRequests(bool cancelRunning, bool keepVideos) {
   ++generation;
   pumpDelay.stop();
   queue.clear();
+  videoQueue.clear();
   queued.clear();
   for (auto it = running.begin(); it != running.end(); ++it) {
     queued.insert(it.key());
-    if (cancelRunning)
+    if (cancelRunning && !(keepVideos && runningVideoKeys.contains(it.key())))
       it.value()->store(true);
   }
 }
@@ -358,8 +368,13 @@ void ThumbnailCache::setPaused(bool value) {
   if (paused == value)
     return;
   paused = value;
+  // A photo opening pauses the photo decoders. A running video job goes on:
+  // it is one low-priority, single-threaded ffmpeg with its own pool and
+  // time limit. Cancelled on every photo open, a hanging file would start
+  // again after each one, never be recorded as failed, and hold up every
+  // video behind it.
   if (value)
-    clearRequests(true);
+    clearRequests(true, true);
   else {
     notify();
     pump();
@@ -373,92 +388,151 @@ QImage ThumbnailCache::request(const QFileInfo &file, int edge) {
                  file.lastModified().toMSecsSinceEpoch());
 }
 QImage ThumbnailCache::request(const QString &absolutePath, qint64 size,
-                               qint64 modifiedMs) {
+                               qint64 modifiedMs, qint64 *durationMs) {
+  const bool video = MediaTypes::isVideo(absolutePath);
+  if (durationMs)
+    *durationMs = -1;
   const QString key = absolutePath + "\n" + QString::number(size) + "/" +
                       QString::number(modifiedMs) + "/512-v4";
   auto hit = cache.object(key);
   const auto ready = hit ? hit->image : QImage{};
+  if (hit && durationMs)
+    *durationMs = hit->durationMs;
   if (hit && hit->complete)
     return ready;
+  // Without ffmpeg a video keeps its glyph; nothing is queued or retried.
+  // Each lane has its own limit: videos waiting for a slow or hanging tool
+  // never take the places of photos.
+  auto &lane = video ? videoQueue : queue;
   if (!active || paused || failed.contains(key) || queued.contains(key) ||
-      queue.size() >= 192)
+      lane.size() >= 192 || (video && !VideoSource::available()))
     return ready;
-  queue.enqueue({key, absolutePath, 512, !hit, generation});
+  lane.enqueue({key, absolutePath, 512, !hit, video, generation});
   queued.insert(key);
   if (!pumpDelay.isActive())
     pumpDelay.start(0);
   return ready;
 }
 void ThumbnailCache::pump() {
-  while (active && !paused && running.size() < workers && !queue.isEmpty()) {
-    const auto job = queue.dequeue();
-    const auto disk = diskDirectory;
-    auto token = std::make_shared<std::atomic_bool>(false);
-    auto watcher = new QFutureWatcher<ThumbResult>(this);
-    running.insert(job.key, token);
-    connect(
-        watcher, &QFutureWatcher<ThumbResult>::finished, this,
-        [this, watcher, job, key = job.key] {
-          auto result = watcher->result();
-          if (result.decoded)
-            ++sourceReads;
-          running.remove(key);
-          queued.remove(key);
-          watcher->deleteLater();
-          if (!result.cancelled && !result.image.isNull()) {
-            if (result.needsFull)
-              ++previews;
-            cache.insert(
-                key, new Entry{result.image, !result.needsFull},
-                int((result.image.sizeInBytes() + key.size() * 2 + 512) / 1024 +
-                    1));
-            if (result.diskHit)
-              ++hits;
-          } else if (!result.cancelled && !result.needsFull)
-            failed.insert(key, new bool(true));
-          if (result.needsFull && !result.cancelled && active && !paused &&
-              job.generation == generation) {
-            auto detailed = job;
-            detailed.previewOnly = false;
-            queue.enqueue(detailed);
-            queued.insert(key);
-          }
-          notify();
-          pump();
-        });
-    ++starts;
-    watcher->setFuture(QtConcurrent::run(&pool, [job, token, disk] {
+  while (active && !paused) {
+    bool started = false;
+    if (int(running.size()) - runningVideos < workers && !queue.isEmpty()) {
+      start(queue.dequeue());
+      started = true;
+    }
+    if (runningVideos < videoWorkers && !videoQueue.isEmpty()) {
+      start(videoQueue.dequeue());
+      started = true;
+    }
+    if (!started)
+      break;
+  }
+}
+void ThumbnailCache::start(const Job &job) {
+  const auto disk = diskDirectory;
+  auto token = std::make_shared<std::atomic_bool>(false);
+  auto watcher = new QFutureWatcher<ThumbResult>(this);
+  running.insert(job.key, token);
+  if (job.video) {
+    ++runningVideos;
+    runningVideoKeys.insert(job.key);
+  }
+  connect(
+      watcher, &QFutureWatcher<ThumbResult>::finished, this,
+      [this, watcher, job, key = job.key] {
+        auto result = watcher->result();
+        if (result.decoded)
+          ++sourceReads;
+        running.remove(key);
+        if (job.video) {
+          --runningVideos;
+          runningVideoKeys.remove(key);
+        }
+        queued.remove(key);
+        watcher->deleteLater();
+        if (!result.cancelled && !result.image.isNull()) {
+          if (result.needsFull)
+            ++previews;
+          // A video is finished after its single pass.
+          cache.insert(
+              key,
+              new Entry{result.image, job.video || !result.needsFull,
+                        result.durationMs},
+              int((result.image.sizeInBytes() + key.size() * 2 + 512) / 1024 +
+                  1));
+          if (result.diskHit)
+            ++hits;
+        } else if (!result.cancelled && !result.needsFull)
+          failed.insert(key, new bool(true));
+        if (result.needsFull && !result.cancelled && active && !paused &&
+            job.generation == generation) {
+          auto detailed = job;
+          detailed.previewOnly = false;
+          queue.enqueue(detailed);
+          queued.insert(key);
+        }
+        notify();
+        pump();
+      });
+  ++starts;
+  if (job.video) {
+    watcher->setFuture(QtConcurrent::run(&videoPool, [job, token, disk] {
       ThumbResult result;
       result.key = job.key;
       try {
         cancelled(token);
-        if (job.previewOnly)
-          result.image = ThumbnailDisk::read(disk, job.key);
+        result.image = ThumbnailDisk::readVideo(disk, job.key, &result.durationMs);
         if (!result.image.isNull())
           result.diskHit = true;
-        else if (job.previewOnly) {
-          // Finish quick camera previews for visible entries before spending
-          // worker slots decoding their high-resolution JPEG sources.
-          result.needsFull = true;
-          result.image = decodeThumbnail(job.path, job.edge, token, true);
-          if (!result.image.isNull() &&
-              std::max(result.image.width(), result.image.height()) >=
-                  job.edge) {
-            result.needsFull = false;
-            ThumbnailDisk::write(disk, job.key, result.image);
-          }
-        } else {
+        else {
           result.decoded = true;
-          result.image = decodeThumbnail(job.path, job.edge, token);
+          auto thumb = VideoSource::thumbnail(job.path, job.edge, token);
           cancelled(token);
-          ThumbnailDisk::write(disk, job.key, result.image);
+          result.image = std::move(thumb.image);
+          result.durationMs = thumb.durationMs;
+          ThumbnailDisk::writeVideo(disk, job.key, result.image,
+                                    result.durationMs);
         }
       } catch (const std::exception &e) {
+        result.image = {};
         result.error = QString::fromUtf8(e.what()).left(200);
-        vips_error_clear();
       }
       result.cancelled = token->load();
       return result;
     }));
+    return;
   }
+  watcher->setFuture(QtConcurrent::run(&pool, [job, token, disk] {
+    ThumbResult result;
+    result.key = job.key;
+    try {
+      cancelled(token);
+      if (job.previewOnly)
+        result.image = ThumbnailDisk::read(disk, job.key);
+      if (!result.image.isNull())
+        result.diskHit = true;
+      else if (job.previewOnly) {
+        // Finish quick camera previews for visible entries before spending
+        // worker slots decoding their high-resolution JPEG sources.
+        result.needsFull = true;
+        result.image = decodeThumbnail(job.path, job.edge, token, true);
+        if (!result.image.isNull() &&
+            std::max(result.image.width(), result.image.height()) >=
+                job.edge) {
+          result.needsFull = false;
+          ThumbnailDisk::write(disk, job.key, result.image);
+        }
+      } else {
+        result.decoded = true;
+        result.image = decodeThumbnail(job.path, job.edge, token);
+        cancelled(token);
+        ThumbnailDisk::write(disk, job.key, result.image);
+      }
+    } catch (const std::exception &e) {
+      result.error = QString::fromUtf8(e.what()).left(200);
+      vips_error_clear();
+    }
+    result.cancelled = token->load();
+    return result;
+  }));
 }

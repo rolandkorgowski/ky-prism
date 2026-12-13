@@ -50,19 +50,27 @@ QString ThumbnailDisk::root() {
       QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) +
           "/ky-prism/thumbnails-v3");
 }
-QImage ThumbnailDisk::read(const QString &dir, const QString &key) {
+namespace {
+// Photo records: "KYTHM003", w, h, raw, compressed, SHA-256 of the pixels.
+// Video records: "KYTHV001", the same fields, the duration (ms, -1 unknown)
+// and a SHA-256 over the pixels and the duration.
+constexpr qsizetype videoHeaderSize = headerSize + 8;
+QImage readRecord(const QString &dir, const QString &key, bool video,
+                  qint64 *durationMs) {
   if (dir.isEmpty())
     return {};
+  const qsizetype header = video ? videoHeaderSize : headerSize;
   const auto name = filename(dir, key);
   QFileInfo info(name);
-  if (!info.isFile() || info.isSymLink() || info.size() < headerSize ||
+  if (!info.isFile() || info.isSymLink() || info.size() < header ||
       info.size() > 2 * 1024 * 1024)
     return {};
   QFile file(name);
   if (!file.open(QIODevice::ReadOnly))
     return {};
   const auto bytes = file.read(2 * 1024 * 1024 + 1);
-  if (bytes.size() < headerSize || bytes.first(8) != QByteArray("KYTHM003", 8))
+  if (bytes.size() < header ||
+      bytes.first(8) != QByteArray(video ? "KYTHV001" : "KYTHM003", 8))
     return {};
   auto number = [&](int offset) {
     return qFromBigEndian<quint32>(bytes.constData() + offset);
@@ -70,27 +78,34 @@ QImage ThumbnailDisk::read(const QString &dir, const QString &key) {
   const auto w = number(8), h = number(12), raw = number(16),
              compressed = number(20);
   if (!w || !h || w > 512 || h > 512 || raw != w * h * 4 ||
-      compressed != quint32(bytes.size() - headerSize))
+      compressed != quint32(bytes.size() - header))
     return {};
   QImage image(int(w), int(h), QImage::Format_RGBA8888);
   if (image.isNull())
     return {};
   uLongf length = raw;
-  if (uncompress(
-          image.bits(), &length,
-          reinterpret_cast<const Bytef *>(bytes.constData() + headerSize),
-          compressed) != Z_OK ||
+  if (uncompress(image.bits(), &length,
+                 reinterpret_cast<const Bytef *>(bytes.constData() + header),
+                 compressed) != Z_OK ||
       length != raw)
     return {};
-  const QByteArrayView pixels(reinterpret_cast<const char *>(image.constBits()),
-                              raw);
-  if (QCryptographicHash::hash(pixels, QCryptographicHash::Sha256) !=
-      bytes.mid(24, 32))
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  hash.addData(
+      QByteArrayView(reinterpret_cast<const char *>(image.constBits()), raw));
+  if (video)
+    hash.addData(QByteArrayView(bytes).sliced(headerSize, 8));
+  if (hash.result() != bytes.mid(24, 32))
     return {};
+  if (video) {
+    const auto duration = qFromBigEndian<qint64>(bytes.constData() + headerSize);
+    if (duration < -1)
+      return {};
+    *durationMs = duration;
+  }
   return image;
 }
-void ThumbnailDisk::write(const QString &dir, const QString &key,
-                          const QImage &image) {
+void writeRecord(const QString &dir, const QString &key, const QImage &image,
+                 bool video, qint64 durationMs) {
   if (dir.isEmpty() || image.isNull() || image.width() > 512 ||
       image.height() > 512 || image.format() != QImage::Format_RGBA8888)
     return;
@@ -108,14 +123,21 @@ void ThumbnailDisk::write(const QString &dir, const QString &key,
                 image.constBits(), raw, Z_BEST_SPEED) != Z_OK)
     return;
   compressed.resize(qsizetype(length));
-  QByteArray bytes("KYTHM003", 8);
+  QByteArray duration(8, Qt::Uninitialized);
+  qToBigEndian<qint64>(std::max<qint64>(durationMs, -1), duration.data());
+  QByteArray bytes(video ? "KYTHV001" : "KYTHM003", 8);
   append(bytes, image.width());
   append(bytes, image.height());
   append(bytes, raw);
   append(bytes, quint32(length));
-  bytes += QCryptographicHash::hash(
-      QByteArrayView(reinterpret_cast<const char *>(image.constBits()), raw),
-      QCryptographicHash::Sha256);
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  hash.addData(
+      QByteArrayView(reinterpret_cast<const char *>(image.constBits()), raw));
+  if (video)
+    hash.addData(duration);
+  bytes += hash.result();
+  if (video)
+    bytes += duration;
   bytes += compressed;
   QSaveFile out(filename(dir, key));
   out.setDirectWriteFallback(false);
@@ -126,4 +148,24 @@ void ThumbnailDisk::write(const QString &dir, const QString &key,
   static std::atomic_uint writes{0};
   if (writes.fetch_add(1) % 32 == 0)
     prune(dir);
+}
+} // namespace
+QImage ThumbnailDisk::read(const QString &dir, const QString &key) {
+  return readRecord(dir, key, false, nullptr);
+}
+void ThumbnailDisk::write(const QString &dir, const QString &key,
+                          const QImage &image) {
+  writeRecord(dir, key, image, false, -1);
+}
+QImage ThumbnailDisk::readVideo(const QString &dir, const QString &key,
+                                qint64 *durationMs) {
+  qint64 duration = -1;
+  auto image = readRecord(dir, key, true, &duration);
+  if (durationMs)
+    *durationMs = image.isNull() ? -1 : duration;
+  return image;
+}
+void ThumbnailDisk::writeVideo(const QString &dir, const QString &key,
+                               const QImage &image, qint64 durationMs) {
+  writeRecord(dir, key, image, true, durationMs);
 }

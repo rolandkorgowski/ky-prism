@@ -57,4 +57,10 @@ bool storedSmoothZoom(const QString &file) {
 bool saveSmoothZoom(const QString &file, bool enabled) {
   return saveKey(file, "smooth_zoom", enabled);
 }
+bool storedVideoPreview(const QString &file) {
+  return readAppearance(file).value("video_preview").toBool(true);
+}
+bool saveVideoPreview(const QString &file, bool enabled) {
+  return saveKey(file, "video_preview", enabled);
+}
 } // namespace PrismSettings

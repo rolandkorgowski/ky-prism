@@ -3,10 +3,13 @@
 Wszystko robi jeden skrypt, `./run.sh`, zgodny z POSIX sh. Instaluje
 ky-prism na koncie użytkownika (`~/.local`). Brakujące pakiety pobiera
 z oficjalnych repozytoriów systemu: przez `sudo` na Linuksie, `doas` lub
-`sudo` na BSD. Nie dodaje obcych repozytoriów i nie zmienia ustawień systemu.
+`sudo` na BSD. Nie zmienia ustawień systemu i nie dodaje obcych repozytoriów,
+z jednym wyjątkiem na wyraźną zgodę: na RHEL 10 i pochodnych opcja
+`--repozytoria` włącza CRB, EPEL i Remi-safe (niżej).
 
-Obsługiwane systemy: Ubuntu 24.04 i 26.04, Debian 13, Fedora 40+, Arch
-Linux i pochodne (Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15, OpenBSD 7.6+.
+Obsługiwane systemy: Ubuntu 24.04 i 26.04, Debian 13, Fedora 40+, RHEL 10
+(także AlmaLinux, Rocky Linux i CentOS Stream 10), Arch Linux i pochodne
+(Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15, OpenBSD 7.6+ (także 8.0).
 Wymagane: GTK ≥ 4.12, Qt ≥ 6.4, libvips, LibRaw, OpenGL lub OpenGL ES.
 
 ## 1. Przygotowanie systemu (raz)
@@ -18,7 +21,50 @@ Potrzebny jest tylko Python 3. Resztę `./run.sh install` dobierze sam.
 | Ubuntu 24.04 / 26.04, Debian, Mint | `sudo apt install git python3` |
 | Arch, Omarchy, Manjaro, EndeavourOS | `sudo pacman -Syu --needed git python` |
 | Fedora | `sudo dnf install git python3` |
+| RHEL 10, AlmaLinux, Rocky, CentOS Stream 10 | `sudo dnf install git python3`, potem `./run.sh install --repozytoria` — niżej |
 | FreeBSD, OpenBSD | dwa warianty — niżej |
+
+### RHEL 10 i pochodne: CRB, EPEL i Remi-safe
+
+Części pakietów nie ma w repozytoriach RHEL: LibRaw jest w EPEL 10, a
+libvips nie ma ani w RHEL, ani w EPEL 10 — jest w Remi-safe. EPEL wymaga
+CRB. `./run.sh install` sprawdza, czy te repozytoria są włączone; jeśli nie,
+zatrzymuje się i wypisuje polecenia. `./run.sh install --repozytoria` to
+zgoda, żeby zrobił to sam: włącza CRB (`subscription-manager` na RHEL,
+`dnf config-manager --set-enabled crb` na Almie, Rocky i CentOS Stream),
+pobiera klucze EPEL 10 i Remi 2024, sprawdza ich odciski
+(`7D8D15CBFC4E62688591FB2633D98517E37ED158`,
+`CF1DF0057CE85DFF5B2F2A37C2FD3B2C2A0948E4`) i dopiero wtedy instaluje
+pakiety `epel-release` i `remi-release`. Działa tylko na x86_64; na innych
+architekturach włącz repozytoria sam.
+
+Na RHEL 10 zdjęcia HEIC z iPhone'a oraz filmy H.264/HEVC (z telefonu), WMV3
+i AV1 wymagają kodeków z RPM Fusion, którego skrypt nigdy nie dodaje sam:
+konfiguracja według <https://rpmfusion.org/Configuration>, potem
+`sudo dnf install libavcodec-freeworld libheif-freeworld`. Bez RPM Fusion
+działają filmy VP8/VP9, MPEG-1/2/4, H.263 i WMV1/2 (sprzętowo przez NVIDIA
+także H.264 i HEVC).
+
+### Podgląd filmów: pakiety opcjonalne
+
+Do miniatur filmów potrzebne są `ffmpeg` i `ffprobe`, do odtwarzania
+GStreamer z wtyczkami. `./run.sh install` instaluje je w osobnym kroku,
+który nigdy nie przerywa instalacji, i tylko te pakiety, które system
+oferuje. Zdjęcia działają bez nich. `python3 -B dependencies.py video`
+pokazuje, czego jeszcze brakuje.
+
+| System | Pakiety do filmów |
+| --- | --- |
+| Ubuntu 24.04 | `ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-gl libgtk-4-media-gstreamer` |
+| Ubuntu 26.04 | jak wyżej, z `gstreamer1.0-plugins-extra`; odtwarzacz GTK jest już w `libgtk-4-1` |
+| Arch, Omarchy | `ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugin-va` |
+| RHEL 10 i pochodne | `ffmpeg-free gstreamer1-plugin-libav` (EPEL) oraz `gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free` |
+| FreeBSD 15 | `ffmpeg gstreamer1 gstreamer1-plugins gstreamer1-plugins-gl gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-plugins-ugly gstreamer1-libav gstreamer1-plugins-vorbis gstreamer1-plugins-opus gstreamer1-plugins-ogg gstreamer1-plugins-aom` |
+| OpenBSD 8.0 | `ffmpeg gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav` |
+
+Dekodery NVIDIA (NVDEC) są w `gstreamer1.0-plugins-bad` / `gst-plugins-bad-libs`
+/ `gstreamer1-plugins-bad-free` i działają ze sterownikiem NVIDIA; na BSD ich
+nie ma.
 
 ### FreeBSD i OpenBSD: po co root i dwa warianty
 

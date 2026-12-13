@@ -37,7 +37,8 @@ endif()
 add_library(prism_engine STATIC
  src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
  src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
- src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/print_layout.cpp)
+ src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/print_layout.cpp
+ src/video_source.cpp)
 target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB ${CMAKE_DL_LIBS})
 
@@ -90,7 +91,8 @@ prism_harden(prism_engine -Werror)
 add_library(prism_gtk STATIC
  src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
  src/gtk/dialogs.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
- src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp)
+ src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp
+ src/gtk/video_view.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
 target_include_directories(prism_gtk PUBLIC src src/gtk)
 target_link_libraries(prism_gtk PUBLIC prism_engine PkgConfig::GTK4 PkgConfig::GTK4_UNIX_PRINT PkgConfig::EPOXY)
@@ -194,6 +196,21 @@ target_link_libraries(prism-formats-test PRIVATE prism_engine)
 target_compile_options(prism-formats-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME formats COMMAND prism-formats-test)
 set_tests_properties(formats PROPERTIES TIMEOUT 120 ENVIRONMENT "PRISM_JPEG_BACKEND=cpu")
+add_executable(prism-video-test tests/video.cpp)
+target_link_libraries(prism-video-test PRIVATE prism_engine)
+target_compile_options(prism-video-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME video COMMAND prism-video-test)
+set_tests_properties(video PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 ENVIRONMENT "PRISM_JPEG_BACKEND=cpu")
+# Broken files, special files, many videos, several caches and threads at
+# once: bounded, no leftover tools, no leaks. PRISM_VIDEO_STRESS=full: large.
+add_executable(prism-video-stress-test tests/video_stress.cpp)
+target_link_libraries(prism-video-stress-test PRIVATE prism_engine)
+target_compile_options(prism-video-stress-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME video_stress COMMAND prism-video-stress-test)
+# About 75 s: part of `./run.sh test`, not of every installation
+# (ctest -LE "display|stress").
+set_tests_properties(video_stress PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 LABELS stress
+                     ENVIRONMENT "PRISM_JPEG_BACKEND=cpu")
 # CPU-only time to a sharp fit overview plus its first matching mip tile.
 add_executable(prism-fit-bench tests/fit_bench.cpp)
 target_compile_definitions(prism-fit-bench PRIVATE MODERN)

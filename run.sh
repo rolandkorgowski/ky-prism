@@ -5,12 +5,16 @@
 #   ./run.sh                     w rozpakowanej paczce (export, kopia programu):
 #                                ustawienia z paczki + instalacja (pyta przed zmianami);
 #                                w klonie git: ta pomoc
-#   ./run.sh install [--kompiluj] [--bez-roota]
+#   ./run.sh install [--kompiluj] [--bez-roota] [--repozytoria]
 #                                zależności z repozytoriów systemu (sudo/doas), kompilacja,
 #                                testy i instalacja do ~/.local; w paczce „na konto”
 #                                gotowy program bez kompilacji (--kompiluj wymusza);
 #                                --bez-roota: nigdy sudo/doas — brakujące pakiety
-#                                wypisuje jako polecenie dla roota
+#                                wypisuje jako polecenie dla roota; pakiety do podglądu
+#                                filmów (ffmpeg, GStreamer) są opcjonalne i nie
+#                                przerywają instalacji; --repozytoria (RHEL 10, Alma,
+#                                Rocky, CentOS Stream 10): zgoda na włączenie CRB, EPEL
+#                                i Remi-safe (libvips) z kluczami sprawdzanymi po odcisku
 #   ./run.sh build | test        kompilacja / kompilacja i wszystkie testy
 #   ./run.sh run [ZDJĘCIE]       uruchom zbudowany program
 #   ./run.sh backup [--ustawienia|--program]
@@ -110,10 +114,12 @@ case "$action" in
         shift
         compile=0
         noroot=""
+        repos=""
         for a in "$@"; do
             case "$a" in
                 --kompiluj|--compile) compile=1 ;;
                 --bez-roota|--no-root) noroot=--bez-roota ;;
+                --repozytoria|--setup-rhel-repos) repos=--repozytoria ;;
                 *) die "Nieznana opcja $action: $a" ;;
             esac
         done
@@ -122,16 +128,19 @@ case "$action" in
         if [ "$action" = install ] && [ "$compile" = 0 ] && [ ! -f "$root/build/ky-prism" ] \
             && prism_py prebuilt-ok; then
             say "Instalacja gotowego programu z paczki (bez kompilacji; ./run.sh install --kompiluj wymusza kompilację)"
+            # Filmy są opcjonalne: tu tylko informacja, co jeszcze doinstalować.
+            python3 -B "$root/dependencies.py" video || true
             exec python3 -B "$root/package.py" install --prebuilt
         fi
         python3 -B "$root/i18n/generate.py" --check
-        if [ "$action" = install ]; then python3 -B "$root/dependencies.py" install $noroot
+        if [ "$action" = install ]; then python3 -B "$root/dependencies.py" install $noroot $repos
         else python3 -B "$root/dependencies.py" check; fi
         configure_and_build "$action"
         [ "$action" = build ] && exit 0
         # Test prawdziwego okna (etykieta "display") zależy od kompozytora:
         # należy do build/test, ale nigdy nie blokuje instalacji.
-        if [ "$action" = install ]; then ctest --test-dir "$root/build" --output-on-failure -LE display
+        # Długi test stabilności filmów (etykieta "stress", ok. 75 s) też.
+        if [ "$action" = install ]; then ctest --test-dir "$root/build" --output-on-failure -LE 'display|stress'
         else ctest --test-dir "$root/build" --output-on-failure; fi
         python3 -B -m unittest discover -s "$root/tests" -p 'test_*.py'
         if [ "$action" = install ]; then exec python3 -B "$root/package.py" install; fi

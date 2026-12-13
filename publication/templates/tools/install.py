@@ -39,6 +39,20 @@ DNF = ['gcc-c++','make','cmake','pkgconf-pkg-config','python3','qt6-qtbase-devel
 ARCH = ['base-devel','cmake','pkgconf','python','qt6-base','gtk4','libepoxy','libvips',
         'libheif','libraw','libglvnd','libjpeg-turbo','lcms2','zlib','util-linux','udisks2',
         'desktop-file-utils','xdg-utils','xorg-xwayland']
+# Optional video preview (ffmpeg thumbnails, GStreamer playback in GTK). A
+# separate transaction that never fails the installation. Ubuntu 24.04 needs
+# libgtk-4-media-gstreamer by name (only Recommended); on 26.04 libgtk-4-1
+# provides it. Enterprise Linux: ffmpeg-free and gst-libav come from EPEL;
+# H.264/HEVC need RPM Fusion, which is never added automatically.
+VIDEO = {
+ 'apt': ['ffmpeg','gstreamer1.0-tools','gstreamer1.0-plugins-base','gstreamer1.0-plugins-good',
+         'gstreamer1.0-plugins-bad','gstreamer1.0-plugins-ugly','gstreamer1.0-libav','gstreamer1.0-gl',
+         'libgtk-4-media-gstreamer'],
+ 'dnf': ['ffmpeg-free','gstreamer1','gstreamer1-plugins-base','gstreamer1-plugins-good',
+         'gstreamer1-plugins-bad-free','gstreamer1-plugins-ugly-free','gstreamer1-plugin-libav'],
+ 'arch': ['ffmpeg','gstreamer','gst-plugins-base','gst-plugins-good','gst-plugins-bad','gst-plugins-ugly',
+          'gst-libav'],
+}
 KEYS = {
  '9': [('https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9','FF8AD1344597106ECE813B918A3872BF3228467C'),
        ('https://rpms.remirepo.net/RPM-GPG-KEY-remi2021','B1ABF71E14C9D74897E198A8B19527F1478F8947')],
@@ -69,6 +83,15 @@ def package_plan(info):
     if info['family']=='apt': return ['apt-get','install','--no-install-recommends',*APT]
     if info['family']=='dnf': return ['dnf','install','--setopt=install_weak_deps=False',*DNF]
     return ['pacman','-S','--needed',*ARCH]
+
+def video_plan(info):
+    names=VIDEO[info['family']]
+    if info['family']=='apt': return ['apt-get','install','--no-install-recommends',*names]
+    if info['family']=='dnf': return ['dnf','install','--setopt=install_weak_deps=False',*names]
+    return ['pacman','-S','--needed',*names]
+
+def missing_video():
+    return [name for name in ('ffmpeg','ffprobe','gst-inspect-1.0') if not shutil.which(name)]
 
 def missing():
     result=[name for name in COMMANDS if not shutil.which(name)]
@@ -116,14 +139,21 @@ def setup_rhel(info):
 
 def dependencies(info):
     needed=missing()+missing_desktop_packages(info)
-    if not needed: return
-    print('Missing: '+', '.join(needed),flush=True)
+    video=missing_video()
+    if not needed and not video: return
+    if needed: print('Missing: '+', '.join(needed),flush=True)
     if info['family']=='apt': privileged(['apt-get','update'])
-    try: privileged(package_plan(info))
-    except subprocess.CalledProcessError:
-        if info['family']=='dnf':
-            print('Enterprise Linux needs CRB, EPEL and Remi-safe for libvips. See docs/RHEL.md or use --setup-rhel-repos.',file=sys.stderr)
-        raise
+    if needed:
+        try: privileged(package_plan(info))
+        except subprocess.CalledProcessError:
+            if info['family']=='dnf':
+                print('Enterprise Linux needs CRB, EPEL and Remi-safe for libvips. See docs/RHEL.md or use --setup-rhel-repos.',file=sys.stderr)
+            raise
+    if video:
+        print('Optional video preview needs: '+', '.join(video),flush=True)
+        try: privileged(video_plan(info))
+        except subprocess.CalledProcessError:
+            print('Video packages could not be installed; photos work without them. See docs/RHEL.md on Enterprise Linux.',file=sys.stderr)
     if missing(): raise ValueError('Dependencies still unavailable: '+', '.join(missing()))
 
 def missing_desktop_packages(info):

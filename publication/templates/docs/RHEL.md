@@ -40,6 +40,18 @@ References checked 2026-10-23:
 * [Remi repository setup and fingerprints](https://blog.remirepo.net/pages/Config-en)
 * [Remi libvips package](https://rpms.remirepo.net/enterprise/10/safe/x86_64/repoview/vips-devel.html)
 
+## Video preview
+
+The installer also tries `ffmpeg-free` and `gstreamer1-plugin-libav` (EPEL)
+and `gstreamer1`, `gstreamer1-plugins-base`, `-good`, `-bad-free` and
+`-ugly-free` (AppStream) in a separate step that never fails the
+installation. EPEL's ffmpeg has no H.264, HEVC, VC-1/WMV3 decoders and RHEL
+has no software AV1 decoder for GStreamer, so phone videos and HEIC photos
+need RPM Fusion (https://rpmfusion.org/Configuration, then
+`dnf install libavcodec-freeworld libheif-freeworld`). The installer never
+adds RPM Fusion. NVIDIA's decoders in `gstreamer1-plugins-bad-free` play
+H.264 and HEVC with the proprietary driver.
+
 AlmaLinux/Rocky/CentOS 9/10 use `crb` instead of Subscription Manager.
 CI checks on AlmaLinux are compatibility evidence, not actual RHEL desktop
 or NVIDIA-driver certification. RHEL 10's own CPU baseline still applies.

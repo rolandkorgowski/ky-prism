@@ -163,6 +163,14 @@ class NewIntegration(unittest.TestCase):
    for name,text in guides.items():
     with self.subTest(guide=name,system=kind):self.assertIn(expected_line,text)
    self.assertNotIn("> /etc/doas.conf\n",'\n'.join(guides.values()).replace('>> /etc/doas.conf',''))
+  # Enterprise Linux 10 has its own list (CRB, EPEL, Remi-safe), not Fedora's.
+  for release in ['ID="rhel"\nID_LIKE="centos fedora"\nVERSION_ID="10.1"\n','ID="almalinux"\nID_LIKE="rhel centos fedora"\n',
+                  'ID="rocky"\nID_LIKE="rhel centos fedora"\n','ID="centos"\nID_LIKE="rhel fedora"\n']:
+   with self.subTest(release=release),patch.object(module.platform,'system',return_value='Linux'),patch.object(module.Path,'read_text',return_value=release):
+    self.assertEqual(module.family(),'rhel')
+    command=module.plan();self.assertEqual(command[0],'dnf');self.assertIn('vips-devel',command)
+  with patch.object(module.platform,'system',return_value='Linux'),patch.object(module.Path,'read_text',return_value='ID=fedora\n'):
+   self.assertEqual(module.family(),'fedora')
   for system,expected in [('FreeBSD','pkg'),('OpenBSD','pkg_add')]:
    with self.subTest(system=system),patch.object(module.platform,'system',return_value=system):
     command=module.plan();self.assertEqual(command[0],expected)
@@ -180,6 +188,53 @@ class NewIntegration(unittest.TestCase):
   self.assertEqual(stop.exception.code,3)
   run.assert_not_called()
   self.assertIn("pkg_add",out.getvalue());self.assertNotIn('doas pkg_add',out.getvalue())
+  self.assertIn('Opcjonalnie, do podglądu filmów: pkg_add ffmpeg',out.getvalue())
+ def test_video_packages_never_fail_the_install(self):
+  from unittest.mock import patch
+  import io,contextlib
+  spec=importlib.util.spec_from_file_location('prism_deps_video',ROOT/'dependencies.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+  calls=[]
+  def fake_run(command,**kwargs):
+   calls.append(command);return subprocess.CompletedProcess(command,1 if 'ffmpeg' in command else 0)
+  video=['apt-get','install','--no-install-recommends','ffmpeg']
+  for action,expected in [('check',None),('install',None)]:
+   calls.clear();out=io.StringIO()
+   with patch.object(module,'family',return_value='debian'),patch.object(module,'missing',return_value=[]),\
+        patch.object(module,'video_missing',return_value=['ffmpeg']),patch.object(module,'video_plan',return_value=video),\
+        patch.object(module,'privilege',return_value=['sudo']),patch.object(module.os,'geteuid',return_value=1000),\
+        patch.object(module.subprocess,'run',side_effect=fake_run),patch.object(sys,'argv',['dependencies.py',action]),\
+        contextlib.redirect_stdout(out):
+    module.main()  # no SystemExit: photos are complete, videos are optional
+   with self.subTest(action=action):
+    self.assertIn('Podgląd filmów (opcjonalny',out.getvalue())
+    if action=='check':self.assertEqual(calls,[])
+    else:
+     self.assertIn(['sudo',*module.unattended(video)],calls)
+     self.assertIn('Uwaga: pakietów do filmów nie udało się zainstalować',out.getvalue())
+ def test_enterprise_linux_repositories_need_consent(self):
+  from unittest.mock import patch
+  import io,contextlib
+  spec=importlib.util.spec_from_file_location('prism_deps_rhel',ROOT/'dependencies.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+  out=io.StringIO()
+  with patch.object(module,'family',return_value='rhel'),patch.object(module,'missing',return_value=['vips-cpp']),\
+       patch.object(module,'rhel_repos_missing',return_value=['EPEL','Remi-safe']),patch.object(module,'rhel_major',return_value='10'),\
+       patch.object(module,'os_release',return_value={'ID':'rhel','VERSION_ID':'10.1'}),\
+       patch.object(module,'video_missing',return_value=[]),patch.object(module,'privilege',return_value=['sudo']),\
+       patch.object(module,'setup_rhel') as setup,patch.object(module.subprocess,'run') as run,\
+       patch.object(module.os,'geteuid',return_value=1000),patch.object(sys,'argv',['dependencies.py','install']),\
+       contextlib.redirect_stdout(out):
+   with self.assertRaises(RuntimeError) as stop:module.main()
+  self.assertIn('--repozytoria',str(stop.exception))
+  setup.assert_not_called();run.assert_not_called()
+  self.assertIn('remi-release-10.rpm',out.getvalue());self.assertIn('codeready-builder-for-rhel-10',out.getvalue())
+ def test_unattended_flags(self):
+  spec=importlib.util.spec_from_file_location('prism_deps_flags',ROOT/'dependencies.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+  from unittest.mock import patch
+  with patch.object(module.sys.stdin,'isatty',return_value=False):
+   self.assertEqual(module.unattended(['dnf','install','x']),['dnf','install','-y','x'])
+   self.assertEqual(module.unattended(['pkg_add','x']),['pkg_add','-I','x'])
+   self.assertEqual(module.unattended(['pacman','-S','--needed','x']),['pacman','-S','--noconfirm','--needed','x'])
+   self.assertEqual(module.unattended(['rpm','--import','k']),['rpm','--import','k'])
  def test_chrome_helper_uses_arguments_without_shell(self):
   import time
   with tempfile.TemporaryDirectory() as tmp:

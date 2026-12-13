@@ -56,6 +56,16 @@ int main() {
     check(saveSmoothZoom(file, true) && storedSmoothZoom(file), "smoothing saved");
     check(storedOpacity({}, file) == 100, "opacity kept next to smoothing");
     check(saveSmoothZoom(file, false) && !storedSmoothZoom(file), "smoothing off again");
+    // Video preview: on unless saved off; the other keys stay.
+    check(storedVideoPreview(file), "video preview on by default");
+    check(storedVideoPreview(tmp.path() + "/missing.json"),
+          "video preview on without a settings file");
+    check(saveVideoPreview(file, false) && !storedVideoPreview(file),
+          "video preview off saved");
+    check(storedOpacity({}, file) == 100 && !storedSmoothZoom(file),
+          "opacity and smoothing kept next to the video switch");
+    check(saveVideoPreview(file, true) && storedVideoPreview(file),
+          "video preview on again");
     // A symbolic link in place of the file is never followed.
     const QString target = tmp.path() + "/elsewhere.json", link = tmp.path() + "/link/appearance.json";
     check(QDir().mkpath(tmp.path() + "/link"), "link directory");
@@ -67,6 +77,7 @@ int main() {
     check(QFile::link(target, link), "create symlink");
     check(!saveOpacity(link, 50), "symlink is refused");
     check(!saveSmoothZoom(link, true), "symlink is refused for smoothing too");
+    check(!saveVideoPreview(link, false), "symlink is refused for videos too");
     {
       QFile f(target);
       check(f.open(QIODevice::ReadOnly) && f.readAll() == "{}",

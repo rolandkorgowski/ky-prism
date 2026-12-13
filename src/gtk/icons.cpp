@@ -744,4 +744,26 @@ void photoGlyph(cairo_t *cr, double cx, double cy, const GdkRGBA &ink) {
   p.polyline({cx - 13, cy + 8, cx - 4, cy - 3, cx + 3, cy + 5, cx + 10, cy - 5,
               cx + 15, cy + 8});
 }
+void videoGlyph(cairo_t *cr, double cx, double cy, const GdkRGBA &ink) {
+  Painter p(cr);
+  p.setPen(ink, 1.4);
+  p.noBrush();
+  p.roundedRect(cx - 20, cy - 14, 40, 28, 4);
+  p.setBrush(withAlpha(ink, 0.85));
+  p.polygon({cx - 5, cy - 7, cx - 5, cy + 7, cx + 8, cy});
+}
+void playBadge(cairo_t *cr, double cx, double cy, double radius) {
+  cairo_save(cr);
+  cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+  cairo_arc(cr, cx, cy, radius, 0, 2 * pi);
+  cairo_fill(cr);
+  cairo_set_source_rgba(cr, 1, 1, 1, 0.95);
+  const double r = radius * 0.5;
+  cairo_move_to(cr, cx - r * 0.6, cy - r);
+  cairo_line_to(cr, cx - r * 0.6, cy + r);
+  cairo_line_to(cr, cx + r, cy);
+  cairo_close_path(cr);
+  cairo_fill(cr);
+  cairo_restore(cr);
+}
 } // namespace Icons

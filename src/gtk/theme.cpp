@@ -328,6 +328,9 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-stage { background-color: #131313; }
 .prism-caption { padding: 2px 4px 2px 10px; background-color: GLASS; border-bottom: 1px solid EDGE; font-size: 0.95em; }
 .prism-welcome { background-color: WELCOME; }
+.prism-video { background-color: #000000; }
+.prism-video-notice { background-color: rgba(0, 0, 0, 0.6); border-radius: 12px; padding: 18px 22px; }
+.prism-video-notice label { color: #f0f0f0; }
 .prism-hello { font-size: 1.55em; font-weight: 600; }
 .prism-exif { border-left: 1px solid EDGE; }
 .prism-exif textview, .prism-exif textview text { background: none; color: FG; }

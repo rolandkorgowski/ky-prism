@@ -1,9 +1,11 @@
 #include "library_pane.h"
 #include "icons.h"
 #include "language.h"
+#include "media_types.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
+#include "video_source.h"
 #include <QCache>
 #include <QCollator>
 #include <QDateTime>
@@ -65,14 +67,6 @@ QString naturalText(const QString &name, bool pad) {
   }
   return out;
 }
-const QSet<QString> &photoTypes() {
-  static const QSet<QString> types{
-      "jpg", "jpeg", "tif", "tiff", "png", "webp", "heic", "heif",
-      "hif", "avif", "raw",  "cr2", "cr3", "nef",  "nrw",  "arw",
-      "dng", "raf",  "rw2",  "orf", "pef", "srw",  "3fr",  "fff",
-      "iiq", "kdc",  "mos"};
-  return types;
-}
 } // namespace
 
 // GObject wrapper so entries can live in a GListStore.
@@ -115,10 +109,12 @@ struct Cell {
   GtkWidget *canvas = nullptr, *name = nullptr, *meta = nullptr;
   std::shared_ptr<Entry> entry;
   GdkTexture *texture = nullptr;
+  bool video = false;
+  qint64 duration = -1; // videos, once the thumbnail job has read it
   ~Cell() { g_clear_object(&texture); }
 };
 struct RowIcon {
-  bool dir = false;
+  bool dir = false, video = false;
 };
 } // namespace
 
@@ -230,8 +226,7 @@ struct LibraryPane::Impl : QObject {
         it.next();
         const auto info = it.fileInfo();
         const bool isDir = info.isDir();
-        if (!isDir && photos &&
-            !photoTypes().contains(info.suffix().toLower()))
+        if (!isDir && photos && !MediaTypes::isMedia(info.fileName()))
           continue;
         const auto birth = info.birthTime();
         result.entries.push_back(std::make_shared<Entry>(
@@ -312,8 +307,13 @@ struct LibraryPane::Impl : QObject {
   void requestThumb(Cell *cell) {
     if (!cell->entry || cell->entry->dir || !cache)
       return;
+    qint64 duration = -1;
     const auto image = cache->request(cell->entry->path, cell->entry->size,
-                                      cell->entry->modified);
+                                      cell->entry->modified, &duration);
+    if (duration != cell->duration) {
+      cell->duration = duration;
+      describe(cell);
+    }
     if (image.isNull())
       return;
     GdkTexture *texture = textureFor(image);
@@ -333,11 +333,13 @@ struct LibraryPane::Impl : QObject {
       return;
     gtk_label_set_text(GTK_LABEL(cell->name),
                        Gx::u8(cell->entry->name).constData());
-    const auto meta =
+    auto meta =
         cell->entry->dir
             ? Ui::tr("Katalog")
             : Ui::tr(QString("%1 MiB").arg(cell->entry->size / 1048576.0, 0,
                                            'f', 1));
+    if (cell->video && cell->duration >= 0)
+      meta = VideoSource::durationText(cell->duration) + " • " + meta;
     gtk_label_set_text(GTK_LABEL(cell->meta), Gx::u8(meta).constData());
   }
   static void paintThumb(Cell *cell, GtkSnapshot *snapshot, int w, int h) {
@@ -350,6 +352,12 @@ struct LibraryPane::Impl : QObject {
           float((w - dw) / 2), float((h - dh) / 2), float(dw), float(dh));
       gtk_snapshot_append_scaled_texture(
           snapshot, cell->texture, GSK_SCALING_FILTER_TRILINEAR, &bounds);
+      if (cell->video) {
+        // Drawn over the picture, never into the cached pixels.
+        cairo_t *cr = gtk_snapshot_append_cairo(snapshot, &bounds);
+        Icons::playBadge(cr, (w - dw) / 2 + 15, (h + dh) / 2 - 15, 11);
+        cairo_destroy(cr);
+      }
       return;
     }
     graphene_rect_t all = Gx::rect(0, 0, float(w), float(h));
@@ -359,6 +367,8 @@ struct LibraryPane::Impl : QObject {
     ink.alpha *= 0.75f;
     if (cell->entry && cell->entry->dir)
       Icons::folderGlyph(cr, w / 2.0, h / 2.0, ink);
+    else if (cell->video)
+      Icons::videoGlyph(cr, w / 2.0, h / 2.0, ink);
     else
       Icons::photoGlyph(cr, w / 2.0, h / 2.0, ink);
     cairo_destroy(cr);
@@ -409,6 +419,9 @@ struct LibraryPane::Impl : QObject {
           auto *object =
               reinterpret_cast<PrismEntry *>(gtk_list_item_get_item(item));
           cell->entry = object && object->entry ? *object->entry : nullptr;
+          cell->video = cell->entry && !cell->entry->dir &&
+                        MediaTypes::isVideo(cell->entry->name);
+          cell->duration = -1;
           g_clear_object(&cell->texture);
           self->describe(cell);
           if (cell->entry)
@@ -464,6 +477,11 @@ struct LibraryPane::Impl : QObject {
                   p.setBrush(withAlpha(accent, 0.38));
                   p.roundedRect(2, 4.5, 8, 5, 1.4);
                   p.roundedRect(2, 7, 16, 9.5, 1.8);
+                } else if (state->video) {
+                  p.setBrush(withAlpha(ink, 0.10));
+                  p.roundedRect(2, 4, 16, 12, 1.8);
+                  p.setBrush(withAlpha(ink, 0.78));
+                  p.polygon({8, 7, 8, 13, 13, 10});
                 } else {
                   p.setBrush(withAlpha(ink, 0.10));
                   p.roundedRect(4.5, 2, 11, 16, 1.8);
@@ -493,9 +511,10 @@ struct LibraryPane::Impl : QObject {
             return;
           auto *icon = gtk_widget_get_first_child(row);
           auto *label = gtk_widget_get_last_child(row);
-          static_cast<RowIcon *>(
-              g_object_get_data(G_OBJECT(icon), "prism-row-icon"))
-              ->dir = entry->dir;
+          auto *state = static_cast<RowIcon *>(
+              g_object_get_data(G_OBJECT(icon), "prism-row-icon"));
+          state->dir = entry->dir;
+          state->video = !entry->dir && MediaTypes::isVideo(entry->name);
           gtk_widget_queue_draw(icon);
           gtk_label_set_text(GTK_LABEL(label), Gx::u8(entry->name).constData());
           gtk_widget_set_tooltip_text(row, Gx::u8(entry->path).constData());

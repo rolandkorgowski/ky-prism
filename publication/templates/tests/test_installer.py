@@ -25,8 +25,19 @@ class Installer(unittest.TestCase):
                 self.assertIn('libvips-dev' if manager=='apt-get' else 'vips-devel',command)
                 self.assertIn('udisks2',command)
                 self.assertFalse(any('cuda' in x or 'nvidia' in x or 'upgrade' in x for x in command))
+                video=app.video_plan(info)
+                self.assertEqual(video[0],manager);self.assertTrue(any('gstreamer' in x for x in video))
         for text in ['ID=ubuntu\nVERSION_ID=22.04','ID=rhel\nVERSION_ID=8.10','ID=unknown']:
             with self.assertRaises(ValueError):app.system_info(text)
+
+    def test_video_packages_never_fail_the_installation(self):
+        info=dict(distro='ubuntu',version='26.04',major='26',family='apt')
+        def fake(command,**kwargs):
+            if 'ffmpeg' in command: raise app.subprocess.CalledProcessError(100,command)
+        with patch.object(app,'missing',return_value=[]),patch.object(app,'missing_desktop_packages',return_value=[]),\
+             patch.object(app,'missing_video',return_value=['ffmpeg']),patch.object(app,'privileged',side_effect=fake) as root:
+            app.dependencies(info)
+        self.assertIn(app.video_plan(info),[call.args[0] for call in root.call_args_list])
 
     def test_install_update_cpu_removes_old_cuda_adapter_uninstall(self):
         with tempfile.TemporaryDirectory(prefix='ky-public-') as tmp:

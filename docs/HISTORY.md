@@ -3,6 +3,121 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.17 — podgląd filmów (etap 1)
+
+- Filmy obok zdjęć: MP4, M4V, MOV, MPEG/MPG, MKV, WebM, AVI, WMV i 3GP.
+  Jedna lista typów (`src/media_types.h`) zastępuje listy powielone w
+  bibliotece i w skanie folderu dla ← / →. Stary interfejs Qt i plik
+  `.desktop` zostają przy zdjęciach (instalator ustawia ky-prism jako
+  domyślny program dla typów z `.desktop`, więc nie przejmie filmów).
+- Miniatury filmów (lista i tryb miniaturek): klatka kluczowa z około 10%
+  długości (1–30 s), z obrotem z telefonu i z poprawką proporcji dla pikseli
+  niekwadratowych (DVD), ▶ na miniaturze i czas trwania pod nią. Robi je
+  `ffprobe`/`ffmpeg` uruchamiany jako osobny proces (`src/video_source.cpp`):
+  bez powłoki, z pustym wejściem, w katalogu `/`, bez zmiennych, które każą
+  ffmpeg zapisywać pliki lub wczytać obcy kod; ze sprawdzeniem treści pliku
+  przed jakimkolwiek parserem (tylko zwykły plik, bez blokowania na FIFO, z
+  sygnaturą jednego z obsługiwanych kontenerów, więc lista HLS/DASH lub
+  `ffconcat` przemianowana na `.mp4` nie dociera do ffmpeg ani GStreamera),
+  z białą listą protokołów (`file`) i kontenerów, z limitem czasu (5 s
+  odczyt, 8 s klatka), limitem danych wyjściowych, limitami zasobów procesu
+  (CPU 20 s, pamięć 3 GiB, zakaz zapisu plików i zrzutów pamięci, niższy
+  priorytet) i we własnej grupie procesów: przerwanie zabija także to, co
+  narzędzie samo uruchomiło. Zepsuty lub dziwny plik może najwyżej zostać
+  bez miniatury.
+- Filmy mają w pamięci podręcznej miniatur własną kolejkę i własny wątek
+  (1, a na maszynach z ≥16 wątkami 2), więc zawieszony film nie wstrzymuje
+  miniatur zdjęć. Rekord dyskowy filmu („KYTHV001”) niesie czas trwania pod
+  tą samą sumą SHA-256 co piksele; istniejące miniatury zdjęć zostają ważne.
+- CPU zamiast GPU dla miniatur filmów, na podstawie pomiaru: jedna klatka 4K
+  na procesorze (tylko klatki kluczowe, 1 wątek) to 85 ms dla H.264 i 163 ms
+  dla HEVC 10-bit, przez CUDA 380–1100 ms (start kontekstu kosztuje więcej
+  niż samo dekodowanie). Pamięć procesu ffmpeg przy 4K: 107–246 MB.
+- Odtwarzanie: wbudowany odtwarzacz GTK (GtkVideo, GStreamer) na osobnej
+  stronie okna, tworzony dopiero przy pierwszym filmie, więc przeglądanie
+  samych zdjęć nie uruchamia GStreamera. Plik trafia do odtwarzacza dopiero
+  po sprawdzeniu treści i odczycie przez `ffprobe` w osobnym procesie; po
+  150 ms zwłoki, żeby szybkie przeglądanie strzałkami nie budowało potoku dla
+  każdego pliku. Wyjście ze strony filmu zawsze zamyka potok. Błąd
+  odtwarzania pokazuje komunikat i przycisk „Otwórz w innym programie”.
+- Dekodery NVIDIA (NVDEC) mają pierwszeństwo dla wszystkich kodeków, które
+  obsługują (`GST_PLUGIN_FEATURE_RANK` w programie startowym; własne ustawienie
+  użytkownika wygrywa, `PRISM_VIDEO_GPU=0` wyłącza). Sprawdzone bez okna
+  (`playbin` z `fakesink`): MPEG-2 i MPEG-4 przechodzą z `avdec_*` na
+  `nvmpeg2videodec`/`nvmpeg4videodec`; H.264, HEVC i VP9 już były na NVDEC.
+- Na filmie: ← / → przełączają pliki jak na zdjęciu, Spacja/K odtwarza i
+  zatrzymuje, Shift+← / → przewija o 5 s, Ctrl+Shift+← / → o 30 s, M wycisza,
+  Delete przenosi do kosza (po pytaniu). Kopiowanie obrazu, druk,
+  porównanie, zoom i ulubione odmawiają z komunikatem „Ta funkcja działa
+  tylko dla zdjęć.”; eksport (kopia pliku), kopiowanie plików i ścieżki,
+  duplikaty i kosz działają. Panel EXIF pokazuje obraz, czas, kodek,
+  kontener i rozmiar filmu.
+- Test `video` (bez okna, ok. 5 s): wszystkie kontenery, film obrócony i
+  anamorficzny, nazwy z `-`, `:`, `%d`, `$(…)` i polskimi znakami, pliki,
+  które filmami nie są (pusty, tekst, lista HLS, MPD, `ffconcat`, katalog,
+  FIFO), ucięty plik, zapis rekordów dyskowych, a także narzędzia
+  zawieszone, rozgałęziające się, zalewające danymi, zapisujące pliki i
+  przerywane z innego wątku. Sprawdza też, że po wszystkim nie zostaje
+  żaden proces potomny ani osierocony, a miniatura zdjęcia przychodzi przy
+  zawieszonych filmach. Kontrola odwrotna: bez osobnej grupy procesów, bez
+  limitu zapisu i bez poprawki proporcji test pada. Test okna `gtk_ui` ma
+  scenariusz filmów (strona filmu, strzałki, Spacja, blokada funkcji zdjęć,
+  zamknięcie potoku, przemianowana lista HLS).
+- Test stabilności `video_stress` (ok. 75 s, etykieta `stress`: jest w
+  `./run.sh test`, nie w każdej instalacji; `PRISM_VIDEO_STRESS=full`: ok.
+  13 min). 330 uszkodzonych filmów z 15 klipów (10 kontenerów, H.264, HEVC,
+  AV1, VP9, MPEG-1/2/4, H.263, WMV2): ucięte, z podmienionymi bajtami, z
+  absurdalnymi rozmiarami pudełek ISO, EBML, AVI, ASF i nagłówków MPEG;
+  pliki rzadkie 20 GiB, pętle dowiązań, dowiązanie do `/dev/zero`, FIFO,
+  brak uprawnień, plik zmieniany i usuwany w trakcie; 300 filmów i 150
+  zdjęć przewijanych jak w bibliotece; trzy pamięci podręczne naraz i 16
+  wątków z przerwaniami. Wynik: żadnego zawieszenia, procesu potomnego,
+  wycieku deskryptorów ani pamięci (także pod ASan/UBSan/LSan); każdy plik
+  kończy się w limicie (najgorszy zmierzony 20,5 s, zwykły zepsuty plik
+  0,1–0,25 s), plik rzadki 20 GiB daje miniaturę w 60–90 ms po odczycie
+  625 KiB. W pełnym przebiegu (1722 uszkodzone pliki, 2000 filmów i 1000
+  zdjęć) miniatury zdjęć obok filmów: p95 197 ms.
+- Dwa błędy znalezione tym testem, poprawione z testem przed i po:
+  - Kolejka filmów i zdjęć miała wspólny limit 192 oczekujących, więc pełna
+    kolejka filmów czekających na zawieszony plik blokowała miniatury
+    zdjęć (0 z 12 w 6 s). Teraz każda ma własny limit (12 z 12 w 109 ms).
+  - Otwarcie zdjęcia wstrzymuje miniatury i przerywało też działający
+    ffmpeg. Zawieszony plik na początku kolejki startował więc od nowa po
+    każdym zdjęciu (64 razy przy zdjęciu co 0,5 s), nigdy nie był zapisany
+    jako błędny, a filmy za nim nie dostawały miniatur. Teraz zadanie filmu
+    trwa do końca (jeden wątek, niski priorytet, własny limit czasu): plik
+    startuje raz, film za nim przychodzi po 5,1 s.
+- Zostaje na później: plik zepsuty tak, że ffprobe czeka do limitu (5 s),
+  kosztuje to w każdej sesji i w każdym oknie, bo pamięć błędów jest tylko w
+  RAM. Propozycja: trwały zapis porażek (ścieżka, rozmiar, data, wersja
+  ffmpeg, ważność ok. 30 dni) i jeden limit ok. 8 s na cały plik zamiast
+  5 + 8 + 8 s.
+- Przełącznik „Podgląd filmów” w okienku Wygląd (`Ctrl+Alt+O`), domyślnie
+  włączony, zapisywany w `appearance.json` (klucz `video_preview`, objęty
+  kopią ustawień `prismctl.py`). Wyłączony: biblioteka i strzałki pomijają
+  filmy, pokazany film się zamyka, otwarcie filmu odmawia z podpowiedzią, a
+  kolejka miniatur filmów jest porzucana; program nie uruchamia wtedy ani
+  ffmpeg, ani GStreamera. Test okna przełącza go w obie strony.
+- `./run.sh install` instaluje i sprawdza zależności także na RHEL 10
+  (oraz AlmaLinux, Rocky, CentOS Stream 10; dotąd RHEL trafiał na listę
+  Fedory i `dnf` padał na `vips-devel`). Na RHEL libvips jest tylko w
+  Remi-safe, LibRaw w EPEL 10, a EPEL wymaga CRB: skrypt sprawdza te
+  repozytoria i bez zgody tylko wypisuje polecenia; `--repozytoria` włącza
+  je sam, z kluczami EPEL 10 i Remi 2024 sprawdzanymi po odcisku (jak
+  instalator wydania). RPM Fusion (HEIC, H.264/HEVC) nigdy nie jest dodawany.
+- Pakiety do filmów (ffmpeg, narzędzia i wtyczki GStreamera, na Ubuntu
+  24.04 moduł `libgtk-4-media-gstreamer`) dla Ubuntu 24.04/26.04, Arch i
+  Omarchy, RHEL 10, Fedory, FreeBSD 15 i OpenBSD 8.0 instaluje osobny krok,
+  który nigdy nie przerywa instalacji. Brane są tylko pakiety, których
+  jeszcze nie ma i które system oferuje (Ubuntu 26.04 ma odtwarzacz GTK w
+  `libgtk-4-1`, a 24.04 jako osobny pakiet). Sprawdzenie filmów: `ffmpeg` i
+  `ffprobe` z dekoderami H.264 i HEVC, moduł GStreamer w GTK (wbudowany od
+  GTK 4.19.2 albo jako moduł) i elementy GStreamera dla każdego kontenera i
+  kodeka (NVDEC i VA-API się liczą); `python3 -B dependencies.py video`
+  pokazuje braki. Gotowa paczka „na konto” też je wypisuje. Uruchomione
+  naprawdę tylko na Ubuntu 26.04; pozostałe systemy sprawdzone wykazami
+  pakietów i testami z podstawionym `/etc/os-release`.
+
 ## 0.17.0 — WebP, HEIC (iPhone), AVIF i pionowe JPEG z iPhone'a
 
 - Czarny ekran przy pionowych JPEG z iPhone'a (np. 48 Mpx z iPhone'a 16 Pro,

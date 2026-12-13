@@ -38,6 +38,21 @@ int main(int argc, char **argv) {
   // through another API. An explicit GSK_RENDERER still wins.
   if (qEnvironmentVariableIsEmpty("GSK_RENDERER"))
     qputenv("GSK_RENDERER", "gl");
+  // Videos: NVIDIA's decoders (NVDEC) before the software ones for every
+  // codec they cover; GStreamer already prefers them for H.264/H.265/AV1,
+  // not for VP9 (WebM), VP8 or MPEG-2/4. Decoders the GPU or the system lacks
+  // are simply not there; the user's own ranks, listed after ours, win.
+  // PRISM_VIDEO_GPU=0 leaves GStreamer's defaults.
+  if (qgetenv("PRISM_VIDEO_GPU") != "0") {
+    QByteArray ranks =
+        "nvh264dec:300,nvh265dec:300,nvav1dec:300,nvvp9dec:300,"
+        "nvvp8dec:300,nvmpeg2videodec:300,nvmpeg4videodec:300,"
+        "nvmpegvideodec:300";
+    const auto own = qgetenv("GST_PLUGIN_FEATURE_RANK");
+    if (!own.isEmpty())
+      ranks += "," + own;
+    qputenv("GST_PLUGIN_FEATURE_RANK", ranks);
+  }
   if (VIPS_INIT(argv[0]))
     return 1;
   vips_concurrency_set(4);

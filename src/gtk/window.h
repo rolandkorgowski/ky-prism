@@ -6,6 +6,7 @@
 
 class PhotoView;
 class LibraryPane;
+class VideoView;
 
 // Main ky-prism window (GTK 4). Behaviour mirrors the reviewed Qt window:
 // tabs, comparison, library, favourites, bookmarks, file operations, EXIF,
@@ -49,6 +50,8 @@ public:
   bool exifVisible() const;
   bool compareVisible() const;
   bool welcomeVisible() const;
+  bool videoVisible() const;
+  VideoView *videoView() const; // null until the first video
   bool heartSelected() const;
   bool bookmarkChecked() const;
   bool shuttingDown() const;

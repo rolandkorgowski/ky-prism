@@ -23,13 +23,14 @@ endif()
 add_library(prism_engine STATIC
   src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
   src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
-  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp)
+  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp
+  src/video_source.cpp)
 target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB ${CMAKE_DL_LIBS})
 add_library(prism_gtk STATIC
   src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
   src/gtk/dialogs.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
-  src/gtk/ui_text.cpp src/gtk/settings.cpp)
+  src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/video_view.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
 target_include_directories(prism_gtk PUBLIC src src/gtk)
 target_link_libraries(prism_gtk PUBLIC prism_engine PkgConfig::GTK4 PkgConfig::EPOXY)
@@ -119,6 +120,8 @@ if(BUILD_TESTING)
   prism_engine_test(decode)
   prism_engine_test(raster_source)
   prism_engine_test(formats)
+  prism_engine_test(video)
+  set_tests_properties(video PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   add_executable(prism-pixel_simd-test tests/pixel_simd.cpp src/pixel_simd.cpp)
   target_include_directories(prism-pixel_simd-test PRIVATE src)
   add_test(NAME pixel_simd COMMAND prism-pixel_simd-test)

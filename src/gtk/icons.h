@@ -84,4 +84,7 @@ void hourglass(cairo_t *, int width, int height, double phase,
 void flag(cairo_t *, double x, double y, double w, double h, bool english);
 void folderGlyph(cairo_t *, double cx, double cy, const GdkRGBA &ink);
 void photoGlyph(cairo_t *, double cx, double cy, const GdkRGBA &ink);
+void videoGlyph(cairo_t *, double cx, double cy, const GdkRGBA &ink);
+// ▶ in a dark disc, readable over any picture.
+void playBadge(cairo_t *, double cx, double cy, double radius);
 } // namespace Icons

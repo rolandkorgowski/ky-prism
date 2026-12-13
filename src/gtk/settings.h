@@ -19,6 +19,10 @@ bool saveOpacity(const QString &file, int percent);
 // Off by default: every photo pixel is a sharp block.
 bool storedSmoothZoom(const QString &file);
 bool saveSmoothZoom(const QString &file, bool enabled);
+// Video preview (library, ← / →, player). On by default; off, ky-prism shows
+// photos only and never starts ffmpeg or GStreamer.
+bool storedVideoPreview(const QString &file);
+bool saveVideoPreview(const QString &file, bool enabled);
 // Chrome alpha (0.0–1.0) used by the stylesheet for a 0–100 percent value.
 double alphaFor(int percent);
 } // namespace PrismSettings
