@@ -1,0 +1,362 @@
+// The video player without a window. Frames arrive as textures with the
+// colours and the orientation ffmpeg itself decodes; on GTK 4.20+ they stay
+// NV12, so GTK converts them on the GPU. A seek while paused shows the new
+// frame, the end and broken files are reported, and many fast open/close
+// cycles with random pauses (as when holding an arrow key) leave no pipeline,
+// thread or file descriptor behind and never start an OpenGL thread.
+// Fixtures are written with ffmpeg; without ffmpeg or GStreamer: skip (77).
+// PRISM_VIDEO_CYCLES sets the number of cycles (default 24); with
+// PRISM_VIDEO_REAL_AUDIO=1 the cycles use the system audio output, muted.
+#include "gtkbase.h"
+#include "video_player.h"
+#include <QByteArray>
+#include <QDir>
+#include <QFile>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <random>
+#include <vector>
+
+namespace {
+int failures = 0;
+void check(bool ok, const QString &what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what.toUtf8().constData());
+    ++failures;
+  }
+}
+QString ffmpeg;
+bool encode(const QStringList &arguments) {
+  QProcess p;
+  p.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+  p.start(ffmpeg, QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
+  return p.waitForFinished(120000) && p.exitStatus() == QProcess::NormalExit &&
+         p.exitCode() == 0;
+}
+// The first frame as ffmpeg shows it (display rotation applied), RGB24.
+QByteArray reference(const QString &file, int &width, int &height) {
+  QProcess p;
+  p.start(ffmpeg, {"-nostdin", "-v", "error", "-i", file, "-frames:v", "1",
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-"});
+  if (!p.waitForFinished(60000) || p.exitCode() != 0)
+    return {};
+  QProcess probe;
+  probe.start(ffmpeg, {"-nostdin", "-v", "info", "-i", file, "-frames:v", "1",
+                       "-vf", "showinfo", "-f", "null", "-"});
+  probe.waitForFinished(60000);
+  const QString info = QString::fromUtf8(probe.readAllStandardError());
+  const auto size = info.section(" s:", 1, 1).section(' ', 0, 0);
+  width = size.section('x', 0, 0).toInt();
+  height = size.section('x', 1, 1).toInt();
+  return p.readAllStandardOutput();
+}
+bool pump(int ms, const std::function<bool()> &done = {}) {
+  const gint64 end = g_get_monotonic_time() + gint64(ms) * 1000;
+  while (g_get_monotonic_time() < end) {
+    if (done && done())
+      return true;
+    if (!g_main_context_iteration(nullptr, FALSE))
+      g_usleep(2000);
+  }
+  return done ? done() : true;
+}
+std::map<QString, int> threads() {
+  std::map<QString, int> names;
+  const auto tasks = QDir("/proc/self/task").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+  for (const auto &task : tasks) {
+    QFile comm("/proc/self/task/" + task + "/comm");
+    if (!comm.open(QIODevice::ReadOnly))
+      continue;
+    QString name = QString::fromUtf8(comm.readAll()).trimmed().section(':', 0, 0);
+    while (!name.isEmpty() && name.back().isDigit())
+      name.chop(1);
+    ++names[name];
+  }
+  return names;
+}
+int total(const std::map<QString, int> &names) {
+  int sum = 0;
+  for (const auto &[name, count] : names)
+    sum += count;
+  return sum;
+}
+int descriptors() {
+  return int(QDir("/proc/self/fd").entryList(QDir::NoDotAndDotDot | QDir::System |
+                                             QDir::Files | QDir::Dirs)
+                 .size());
+}
+
+struct Watch {
+  int frames = 0;
+  qint64 position = -1;
+  bool prepared = false, ended = false;
+  QString error;
+  GdkTexture *last = nullptr;
+  explicit Watch(VideoPlayer &p) {
+    p.frame = [this](GdkTexture *t, qint64 us) {
+      ++frames;
+      position = us;
+      g_set_object(&last, t);
+    };
+    p.prepared = [this] { prepared = true; };
+    p.ended = [this] { ended = true; };
+    p.failed = [this](const QString &text) { error = text; };
+  }
+  ~Watch() { g_clear_object(&last); }
+};
+
+std::vector<guchar> rgb(GdkTexture *texture) {
+  const int w = gdk_texture_get_width(texture),
+            h = gdk_texture_get_height(texture);
+  std::vector<guchar> data(size_t(w) * size_t(h) * 3);
+  GdkTextureDownloader *downloader = gdk_texture_downloader_new(texture);
+  gdk_texture_downloader_set_format(downloader, GDK_MEMORY_R8G8B8);
+  gdk_texture_downloader_download_into(downloader, data.data(), size_t(w) * 3);
+  gdk_texture_downloader_free(downloader);
+  return data;
+}
+
+// Plays `file` until the first frame and compares the centres of its four
+// quadrants with ffmpeg's own decode.
+void colours(const QString &file, const QString &label, bool forceRgb) {
+  int w = 0, h = 0;
+  const QByteArray expected = reference(file, w, h);
+  if (expected.size() != qsizetype(w) * h * 3 || w <= 0) {
+    check(false, label + ": ffmpeg reference frame");
+    return;
+  }
+  VideoPlayer player;
+  Watch watch(player);
+  VideoPlayer::Options options;
+  options.rgb = forceRgb;
+  options.silentAudio = true;
+  check(player.open(file, options), label + ": opens");
+  player.play();
+  if (!pump(15000, [&] { return watch.last || !watch.error.isEmpty(); })) {
+    check(false, label + ": a frame within 15 s");
+    return;
+  }
+  if (!watch.error.isEmpty()) {
+    check(false, label + ": plays (" + watch.error + ")");
+    return;
+  }
+  GdkTexture *t = watch.last;
+  check(gdk_texture_get_width(t) == w && gdk_texture_get_height(t) == h,
+        QString("%1: size %2×%3 as ffmpeg shows it, got %4×%5")
+            .arg(label)
+            .arg(w)
+            .arg(h)
+            .arg(gdk_texture_get_width(t))
+            .arg(gdk_texture_get_height(t)));
+#if GTK_CHECK_VERSION(4, 20, 0)
+  if (!forceRgb)
+    check(gdk_texture_get_format(t) == GDK_MEMORY_G8_B8R8_420,
+          label + ": NV12 texture (GTK converts on the GPU)");
+#endif
+  if (gdk_texture_get_width(t) != w || gdk_texture_get_height(t) != h)
+    return;
+  const auto got = rgb(t);
+  for (const auto &[fx, fy] : std::array<std::pair<double, double>, 4>{
+           {{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}}) {
+    const int x = int(fx * w), y = int(fy * h);
+    const size_t at = (size_t(y) * w + x) * 3;
+    int worst = 0;
+    for (int c = 0; c < 3; ++c)
+      worst = std::max(worst, std::abs(int(got[at + c]) -
+                                       int(guchar(expected[qsizetype(at) + c]))));
+    check(worst <= 24, QString("%1: colour at (%2, %3) off by %4: got %5,%6,%7 "
+                               "want %8,%9,%10")
+                           .arg(label)
+                           .arg(x)
+                           .arg(y)
+                           .arg(worst)
+                           .arg(got[at])
+                           .arg(got[at + 1])
+                           .arg(got[at + 2])
+                           .arg(guchar(expected[qsizetype(at)]))
+                           .arg(guchar(expected[qsizetype(at) + 1]))
+                           .arg(guchar(expected[qsizetype(at) + 2])));
+  }
+}
+} // namespace
+
+int main() {
+  VideoPlayer::applyDecoderRanks();
+  ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+  if (ffmpeg.isEmpty()) {
+    std::puts("SKIP: no ffmpeg for the fixtures");
+    return 77;
+  }
+  if (!VideoPlayer::available()) {
+    std::printf("SKIP: %s\n", VideoPlayer::unavailableReason().toUtf8().constData());
+    return 77;
+  }
+  QTemporaryDir dir;
+  const QString quad = dir.filePath("quad.mp4"), moving = dir.filePath("moving.mp4"),
+                rotated = dir.filePath("rotated.mp4"), hevc = dir.filePath("hevc10.mkv"),
+                vp9 = dir.filePath("vp9.webm"), shortClip = dir.filePath("short.mp4"),
+                broken = dir.filePath("broken.mp4");
+  const QStringList quadSource{
+      "-f", "lavfi", "-i", "color=c=red:s=160x120:d=2:r=25",
+      "-f", "lavfi", "-i", "color=c=0x00ff00:s=160x120:d=2:r=25",
+      "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=2:r=25",
+      "-f", "lavfi", "-i", "color=c=white:s=160x120:d=2:r=25",
+      "-f", "lavfi", "-i", "sine=d=2",
+      "-filter_complex", "[0][1]hstack[t];[2][3]hstack[b];[t][b]vstack[v]",
+      "-map", "[v]", "-map", "4"};
+  if (!encode(quadSource + QStringList{"-c:v", "libx264", "-pix_fmt", "yuv420p",
+                                       "-c:a", "aac", quad}) ||
+      !encode({"-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=4", "-f", "lavfi",
+               "-i", "sine=d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g",
+               "25", "-c:a", "aac", moving}) ||
+      !encode({"-display_rotation", "90", "-i", quad, "-c", "copy", rotated}) ||
+      !encode({"-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=0.5", "-c:v",
+               "libx264", "-pix_fmt", "yuv420p", shortClip})) {
+    std::puts("SKIP: ffmpeg cannot write H.264 fixtures");
+    return 77;
+  }
+  const bool haveHevc = encode(quadSource + QStringList{"-c:v", "libx265", "-pix_fmt",
+                                                        "yuv420p10le", "-x265-params",
+                                                        "log-level=error", "-c:a",
+                                                        "aac", hevc});
+  const bool haveVp9 = encode(quadSource + QStringList{"-c:v", "libvpx-vp9", "-b:v",
+                                                       "300k", "-c:a", "libopus", vp9});
+  {
+    QFile file(broken);
+    check(file.open(QIODevice::WriteOnly) &&
+              file.write(QByteArray("not a video\n").repeated(64)) > 0,
+          "broken fixture");
+  }
+
+  // Colours and orientation against ffmpeg's own decode.
+  colours(quad, "H.264", false);
+  colours(quad, "H.264 BGRx", true);
+  colours(rotated, "H.264 rotated 90°", false);
+  if (haveHevc)
+    colours(hevc, "HEVC 10-bit", false);
+  if (haveVp9)
+    colours(vp9, "VP9", false);
+
+  { // Seek while paused: the frame at the new time is shown.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    const gint64 started = g_get_monotonic_time();
+    player.open(moving, options);
+    player.play();
+    check(pump(15000, [&] { return watch.prepared && watch.frames > 0; }),
+          "moving: prepared with a frame");
+    std::printf("first frame after %lld ms\n",
+                (long long)(g_get_monotonic_time() - started) / 1000);
+    check(player.durationUs() > 3800000 && player.durationUs() < 4300000,
+          QString("moving: duration %1 µs").arg(player.durationUs()));
+    check(player.seekable(), "moving: seekable");
+    player.pause();
+    pump(200);
+    check(!player.playing(), "moving: paused");
+    player.seek(2000000);
+    check(pump(5000, [&] { return std::abs(watch.position - 2000000) <= 50000; }),
+          QString("moving: paused seek shows 2.00 s, last frame at %1 µs")
+              .arg(watch.position));
+    player.setMuted(true);
+    check(player.muted(), "moving: muted");
+    player.play();
+    check(pump(3000, [&] { return watch.position > 2300000; }),
+          "moving: plays on after the seek");
+  }
+  { // The end is reported; play() starts again from the beginning.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.open(shortClip, options);
+    player.play();
+    check(pump(10000, [&] { return watch.ended; }), "short: end reported");
+    check(player.isEnded() && !player.playing(), "short: not playing at the end");
+    watch.frames = 0;
+    player.play();
+    check(pump(5000, [&] { return watch.frames > 3 && !player.isEnded(); }),
+          "short: plays again after the end");
+  }
+  { // Not a video: an error, no crash, nothing left open.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.open(broken, options);
+    player.play();
+    check(pump(10000, [&] { return !watch.error.isEmpty(); }),
+          "broken: error reported");
+    player.close();
+    check(!player.isOpen(), "broken: closed");
+  }
+  check(VideoPlayer::drain(10000), "single videos stop within 10 s");
+  check(VideoPlayer::livePipelines() == 0,
+        QString("single videos: %1 pipeline(s) left").arg(VideoPlayer::livePipelines()));
+
+  // Fast switching, as when holding an arrow key over a folder of videos.
+  const int cycles = qEnvironmentVariableIsSet("PRISM_VIDEO_CYCLES")
+                         ? qEnvironmentVariableIntValue("PRISM_VIDEO_CYCLES")
+                         : 24;
+  QStringList files{moving, rotated, quad};
+  if (haveHevc)
+    files << hevc;
+  if (haveVp9)
+    files << vp9;
+  VideoPlayer::Options options;
+  options.silentAudio = qgetenv("PRISM_VIDEO_REAL_AUDIO") != "1";
+  VideoPlayer player;
+  player.setMuted(true);
+  Watch watch(player);
+  player.open(moving, options); // warm-up: plug-ins, CUDA, audio
+  player.play();
+  pump(1000, [&] { return watch.frames > 0; });
+  player.close();
+  VideoPlayer::drain(10000);
+  pump(300);
+  const auto before = threads();
+  const int fdsBefore = descriptors();
+  std::mt19937 random(7);
+  std::uniform_int_distribution<int> dwell(0, 300);
+  int shown = 0, longDwells = 0;
+  for (int i = 0; i < cycles; ++i) {
+    watch.frames = 0;
+    player.open(files[i % files.size()], options);
+    player.play();
+    const int ms = dwell(random);
+    pump(ms);
+    if (ms >= 250) {
+      ++longDwells;
+      shown += watch.frames > 0;
+    }
+    player.close();
+  }
+  const bool drained = VideoPlayer::drain(20000);
+  check(drained, QString("%1 cycles: every pipeline stopped within 20 s").arg(cycles));
+  pump(500);
+  const auto after = threads();
+  check(VideoPlayer::livePipelines() == 0,
+        QString("%1 cycles: %2 pipeline(s) left").arg(cycles).arg(VideoPlayer::livePipelines()));
+  check(after.count("gstglcontext") == 0, "no OpenGL context thread");
+  check(total(after) <= total(before) + 6,
+        QString("%1 cycles: threads %2 → %3").arg(cycles).arg(total(before)).arg(total(after)));
+  check(descriptors() <= fdsBefore + 2,
+        QString("%1 cycles: descriptors %2 → %3").arg(cycles).arg(fdsBefore).arg(descriptors()));
+  check(VideoPlayer::stuckPipelines() == 0, "no pipeline stuck while stopping");
+  std::printf("%d cycles, threads %d → %d, descriptors %d → %d, frames in %d of %d\n",
+              cycles, total(before), total(after), fdsBefore, descriptors(), shown,
+              longDwells);
+  if (failures) {
+    std::fprintf(stderr, "%d check(s) failed\n", failures);
+    return 1;
+  }
+  std::puts("video player: all checks passed");
+  return 0;
+}

@@ -92,10 +92,22 @@ add_library(prism_gtk STATIC
  src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
  src/gtk/dialogs.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
  src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp
- src/gtk/video_view.cpp)
+ src/gtk/video_view.cpp src/gtk/video_player.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
 target_include_directories(prism_gtk PUBLIC src src/gtk)
 target_link_libraries(prism_gtk PUBLIC prism_engine PkgConfig::GTK4 PkgConfig::GTK4_UNIX_PRINT PkgConfig::EPOXY)
+# Video playback: our own GStreamer pipeline (src/gtk/video_player.cpp). Without
+# GStreamer's development files ky-prism still builds; the video page then
+# offers another application instead of playing.
+pkg_check_modules(GSTREAMER QUIET IMPORTED_TARGET gstreamer-1.0>=1.20
+ gstreamer-app-1.0>=1.20 gstreamer-video-1.0>=1.20)
+if(GSTREAMER_FOUND)
+ target_link_libraries(prism_gtk PUBLIC PkgConfig::GSTREAMER)
+ target_compile_definitions(prism_gtk PUBLIC PRISM_HAVE_GSTREAMER=1)
+ message(STATUS "Video playback: GStreamer ${GSTREAMER_gstreamer-1.0_VERSION}")
+else()
+ message(STATUS "Video playback: off (GStreamer development files not found)")
+endif()
 target_compile_definitions(prism_gtk PUBLIC PRISM_VERSION="${PROJECT_VERSION}")
 prism_harden(prism_gtk -Wno-deprecated-declarations)
 add_executable(ky-prism src/gtk/main.cpp)
@@ -114,6 +126,22 @@ add_test(NAME gtk_ui COMMAND prism-gtk-test)
 # of `./run.sh test` but never a gate for installation (ctest -LE display).
 set_tests_properties(gtk_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS display
  ENVIRONMENT "PRISM_JPEG_BACKEND=cpu;PRISM_LANGUAGE=pl;PRISM_UI_OPACITY=")
+# The video player without a window: colours, rotation, seeking, the end,
+# broken files, and fast open/close cycles leaving nothing behind. Once with
+# NVIDIA's decoders preferred (as the program runs), once with them off; the
+# 200-cycle run with the real (muted) audio output is a stress test.
+add_executable(prism-video-player-test tests/video_player.cpp)
+set_target_properties(prism-video-player-test PROPERTIES AUTOMOC OFF)
+target_link_libraries(prism-video-player-test PRIVATE prism_gtk)
+prism_harden(prism-video-player-test -Wno-deprecated-declarations)
+add_test(NAME video_player COMMAND prism-video-player-test)
+add_test(NAME video_player_cpu COMMAND prism-video-player-test)
+add_test(NAME video_player_stress COMMAND prism-video-player-test)
+set_tests_properties(video_player video_player_cpu PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+set_tests_properties(video_player_cpu PROPERTIES ENVIRONMENT
+ "GST_PLUGIN_FEATURE_RANK=nvh264dec:0,nvh265dec:0,nvav1dec:0,nvvp9dec:0,nvvp8dec:0,nvmpeg2videodec:0,nvmpeg4videodec:0,nvmpegvideodec:0")
+set_tests_properties(video_player_stress PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77 LABELS stress
+ ENVIRONMENT "PRISM_VIDEO_CYCLES=200;PRISM_VIDEO_REAL_AUDIO=1")
 add_executable(prism-gtk-settings-test tests/gtk_settings.cpp src/gtk/settings.cpp)
 set_target_properties(prism-gtk-settings-test PROPERTIES AUTOMOC OFF)
 target_include_directories(prism-gtk-settings-test PRIVATE src src/gtk)

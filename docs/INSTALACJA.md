@@ -48,19 +48,22 @@ także H.264 i HEVC).
 ### Podgląd filmów: pakiety opcjonalne
 
 Do miniatur filmów potrzebne są `ffmpeg` i `ffprobe`, do odtwarzania
-GStreamer z wtyczkami. `./run.sh install` instaluje je w osobnym kroku,
-który nigdy nie przerywa instalacji, i tylko te pakiety, które system
-oferuje. Zdjęcia działają bez nich. `python3 -B dependencies.py video`
-pokazuje, czego jeszcze brakuje.
+GStreamer z wtyczkami. Odtwarzacz ky-prism to własny potok GStreamera (nie
+moduł multimediów GTK), więc do jego zbudowania potrzebne są też pliki
+nagłówkowe GStreamera; bez nich program się buduje, a strona filmu proponuje
+inny program. `./run.sh install` instaluje te pakiety w osobnym kroku, który
+nigdy nie przerywa instalacji, i tylko te, które system oferuje. Zdjęcia
+działają bez nich. `python3 -B dependencies.py video` pokazuje, czego jeszcze
+brakuje.
 
 | System | Pakiety do filmów |
 | --- | --- |
-| Ubuntu 24.04 | `ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-gl libgtk-4-media-gstreamer` |
-| Ubuntu 26.04 | jak wyżej, z `gstreamer1.0-plugins-extra`; odtwarzacz GTK jest już w `libgtk-4-1` |
-| Arch, Omarchy | `ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugin-va` |
-| RHEL 10 i pochodne | `ffmpeg-free gstreamer1-plugin-libav` (EPEL) oraz `gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free` |
-| FreeBSD 15 | `ffmpeg gstreamer1 gstreamer1-plugins gstreamer1-plugins-gl gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-plugins-ugly gstreamer1-libav gstreamer1-plugins-vorbis gstreamer1-plugins-opus gstreamer1-plugins-ogg gstreamer1-plugins-aom` |
-| OpenBSD 8.0 | `ffmpeg gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav` |
+| Ubuntu 24.04 | `ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pulseaudio libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` |
+| Ubuntu 26.04 | jak wyżej, z `gstreamer1.0-plugins-extra` |
+| Arch, Omarchy | `ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugin-va` (nagłówki są w pakietach) |
+| RHEL 10 i pochodne | `ffmpeg-free gstreamer1-plugin-libav` (EPEL), `gstreamer1-devel gstreamer1-plugins-base-devel` (CRB) oraz `gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free` |
+| FreeBSD 15 | `ffmpeg gstreamer1 gstreamer1-plugins gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-plugins-ugly gstreamer1-libav gstreamer1-plugins-vorbis gstreamer1-plugins-opus gstreamer1-plugins-ogg gstreamer1-plugins-aom gstreamer1-plugins-pulse` |
+| OpenBSD 8.0 | `ffmpeg gstreamer1 gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav` |
 
 Dekodery NVIDIA (NVDEC) są w `gstreamer1.0-plugins-bad` / `gst-plugins-bad-libs`
 / `gstreamer1-plugins-bad-free` i działają ze sterownikiem NVIDIA; na BSD ich

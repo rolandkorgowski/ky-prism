@@ -55,28 +55,33 @@ PACKAGES = {
 
 
 # Video preview, per family. Installing GTK never brings the codecs and weak
-# dependencies are off, so every plugin package is named. Names a release
-# lacks (Ubuntu 24.04 vs 26.04, repositories not enabled) are left out.
+# dependencies are off, so every plugin package is named. ky-prism plays with
+# its own GStreamer pipeline (not GTK's media module), so building it needs
+# GStreamer's development files; Arch and the BSDs ship them with the
+# libraries. Names a release lacks (repositories not enabled) are left out.
 VIDEO_PACKAGES = {
     'arch': ['ffmpeg', 'gstreamer', 'gst-plugins-base', 'gst-plugins-good', 'gst-plugins-bad', 'gst-plugins-ugly',
              'gst-libav', 'gst-plugin-va'],
-    # libgtk-4-media-gstreamer: a module on 24.04 (GTK 4.14, only
-    # Recommended); built into libgtk-4-1 from GTK 4.19.2 (26.04).
     'debian': ['ffmpeg', 'gstreamer1.0-tools', 'gstreamer1.0-plugins-base', 'gstreamer1.0-plugins-good',
-               'gstreamer1.0-plugins-bad', 'gstreamer1.0-plugins-ugly', 'gstreamer1.0-libav', 'gstreamer1.0-gl',
-               'gstreamer1.0-plugins-extra', 'libgtk-4-media-gstreamer'],
+               'gstreamer1.0-plugins-bad', 'gstreamer1.0-plugins-ugly', 'gstreamer1.0-libav',
+               'gstreamer1.0-plugins-extra', 'gstreamer1.0-pulseaudio', 'libgstreamer1.0-dev',
+               'libgstreamer-plugins-base1.0-dev'],
     'fedora': ['ffmpeg-free', 'gstreamer1', 'gstreamer1-plugins-base', 'gstreamer1-plugins-good',
                'gstreamer1-plugins-bad-free', 'gstreamer1-plugins-ugly-free', 'gstreamer1-plugin-libav',
-               'gstreamer1-plugin-openh264'],
-    # AppStream, plus ffmpeg-free and gstreamer1-plugin-libav from EPEL 10.
-    # H.264, HEVC, WMV3 and AV1 in software only with RPM Fusion.
+               'gstreamer1-plugin-openh264', 'gstreamer1-devel', 'gstreamer1-plugins-base-devel'],
+    # AppStream, plus ffmpeg-free and gstreamer1-plugin-libav from EPEL 10;
+    # the -devel packages from CRB. H.264, HEVC, WMV3 and AV1 in software
+    # only with RPM Fusion.
     'rhel': ['ffmpeg-free', 'gstreamer1', 'gstreamer1-plugins-base', 'gstreamer1-plugins-good',
-             'gstreamer1-plugins-bad-free', 'gstreamer1-plugins-ugly-free', 'gstreamer1-plugin-libav'],
-    # GTK has GStreamer built in on both BSDs; no NVIDIA decoders there.
-    'freebsd': ['ffmpeg', 'gstreamer1', 'gstreamer1-plugins', 'gstreamer1-plugins-gl', 'gstreamer1-plugins-good',
+             'gstreamer1-plugins-bad-free', 'gstreamer1-plugins-ugly-free', 'gstreamer1-plugin-libav',
+             'gstreamer1-devel', 'gstreamer1-plugins-base-devel'],
+    # No NVIDIA decoders on the BSDs.
+    'freebsd': ['ffmpeg', 'gstreamer1', 'gstreamer1-plugins', 'gstreamer1-plugins-good',
                 'gstreamer1-plugins-bad', 'gstreamer1-plugins-ugly', 'gstreamer1-libav', 'gstreamer1-plugins-vorbis',
-                'gstreamer1-plugins-opus', 'gstreamer1-plugins-ogg', 'gstreamer1-plugins-aom'],
-    'openbsd': ['ffmpeg', 'gst-plugins-base', 'gst-plugins-good', 'gst-plugins-bad', 'gst-plugins-ugly', 'gst-libav'],
+                'gstreamer1-plugins-opus', 'gstreamer1-plugins-ogg', 'gstreamer1-plugins-aom',
+                'gstreamer1-plugins-pulse'],
+    'openbsd': ['ffmpeg', 'gstreamer1', 'gst-plugins-base', 'gst-plugins-good', 'gst-plugins-bad', 'gst-plugins-ugly',
+                'gst-libav'],
 }
 
 # Enterprise Linux: signing keys checked against the fingerprints Fedora and
@@ -147,8 +152,11 @@ def missing(kind=None):
 # Videos (optional: photos work without them). Each need is met by any one of
 # the GStreamer elements listed; NVIDIA's decoders count where present.
 VIDEO_ELEMENTS = {
-    'odtwarzanie (playbin3, GL)': ('playbin3',),
-    'obraz w oknie GTK (glsinkbin)': ('glsinkbin',),
+    'odtwarzanie (playbin)': ('playbin',),
+    'klatki dla okna (appsink)': ('appsink',),
+    'konwersja obrazu (videoconvert)': ('videoconvert',),
+    'skalowanie obrazu (videoscale)': ('videoscale',),
+    'obrót filmów z telefonu (videoflip)': ('videoflip',),
     'MP4/MOV/3GP': ('qtdemux',),
     'MKV/WebM': ('matroskademux',),
     'AVI': ('avidemux',),
@@ -168,22 +176,10 @@ VIDEO_ELEMENTS = {
 }
 
 
-def gtk_media_backend():
-    """GTK plays videos through GStreamer: built in (GTK >= 4.20 on several
-    systems) or as the media module of older GTK 4 releases."""
-    run = subprocess.run(['pkg-config', '--variable=libdir', 'gtk4'], capture_output=True, text=True)
-    libdir = Path(run.stdout.strip()) if run.returncode == 0 and run.stdout.strip() else None
-    if not libdir:
-        return False
-    if any((libdir / 'gtk-4.0' / '4.0.0' / 'media').glob('libmedia-gstreamer*')):
-        return True
-    for library in sorted(libdir.glob('libgtk-4.so*')):
-        try:
-            if b'libgstplay-1.0' in library.read_bytes():
-                return True
-        except OSError:
-            pass
-    return False
+def gstreamer_headers():
+    """GStreamer's development files, needed to build ky-prism's player."""
+    return subprocess.run(['pkg-config', '--exists', 'gstreamer-1.0 >= 1.20', 'gstreamer-app-1.0',
+                           'gstreamer-video-1.0'], capture_output=True).returncode == 0
 
 
 def ffmpeg_decoders():
@@ -212,8 +208,8 @@ def video_missing(kind=None):
     inspect = shutil.which('gst-inspect-1.0')
     if not inspect:
         return result + ['gst-inspect-1.0 (narzędzia GStreamera)']
-    if shutil.which('pkg-config') and not gtk_media_backend():
-        result.append('GTK 4 z odtwarzaczem GStreamer')
+    if shutil.which('pkg-config') and not gstreamer_headers():
+        result.append('pliki nagłówkowe GStreamera (budowa odtwarzacza)')
     for need, elements in VIDEO_ELEMENTS.items():
         if not any(subprocess.run([inspect, '--exists', element], capture_output=True).returncode == 0
                    for element in elements):

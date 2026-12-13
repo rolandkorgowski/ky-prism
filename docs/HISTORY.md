@@ -3,6 +3,56 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.17 — własny odtwarzacz filmów
+
+- Zgłoszenie: przeglądarka zawiesiła się i zamknęła (dwa razy) przy
+  przeglądaniu filmów. W chwili zamknięcia proces miał 17 wątków
+  `gstglcontext` i 1,6 GB pamięci. Powtórzone poza ky-prism, w 30-liniowym
+  programie z samym `GtkVideo`/`GtkMediaFile` (GTK 4.22.4, GStreamer
+  1.28.2, RTX 4070):
+  - każdy otwarty film zostawiał jeden wątek kontekstu OpenGL;
+  - przy zamykaniu co któryś film wątek `GstPlay` padał (SIGSEGV), z NVDEC
+    i bez niego.
+  Według lektury źródeł (nie sprawdzone na poprawionych bibliotekach)
+  wyciek jest naprawiony w GTK 4.24.1, a błąd GstPlay w GStreamerze 1.28.10.
+- Zamiast odtwarzacza GTK jest własny (`src/gtk/video_player.cpp`):
+  - potok `playbin` z `videoconvert ! videoflip video-direction=auto !
+    videoscale ! appsink`;
+  - dekoduje NVDEC (rangi jak dotąd, wspólna funkcja dla programu i testu);
+  - klatki są kopiowane z bufora GStreamera i trafiają do `GtkPicture` jako
+    `GdkMemoryTexture`; na GTK ≥ 4.20 zostają w NV12, a YUV→RGB robi GTK
+    na GPU (sama macierz YUV z pliku, wynik jako sRGB, jak `videoconvert`
+    i ffmpeg), na starszym GTK BGRx;
+  - nie używa GstGL ani GstPlay;
+  - zamknięcie nie czeka: potok zatrzymuje osobny wątek, a potok, który nie
+    stanie w 5 s, zostaje porzucony i policzony zamiast blokować okno;
+    przy wyjściu program czeka na zamykane potoki najwyżej 3 s;
+  - pasek pod obrazem: odtwórz/pauza, czas, suwak, wyciszenie (klawisze bez
+    zmian).
+- Klasyczny `playbin`, nie `playbin3`: w trudnym teście (200 cykli otwórz →
+  0–300 ms → zamknij, NVDEC, cztery formaty) `playbin3` zawiesił się
+  przy zamykaniu w ok. 3 z 14 serii, test w C++ w 1 z 3 przebiegów.
+  Zakleszczenie jest w `decodebin3`: jego reset trzyma blokadę wyboru
+  strumieni i czeka na wątek kolejki, który czeka na tę blokadę (stosy z
+  gdb, dopasowane do źródeł 1.28.2). `playbin` w 8 seriach po 200 cykli i w
+  8 przebiegach testu C++: 0 zawieszeń.
+- Test `video_player` (bez okna, także `video_player_cpu` bez NVDEC i
+  `video_player_stress`, 200 cykli z prawdziwym, wyciszonym wyjściem
+  dźwięku) sprawdza:
+  - kolory czterech ćwiartek wobec dekodowania ffmpeg dla H.264 (NV12 i
+    BGRx), H.264 obróconego o 90°, HEVC 10-bit i VP9; pierwsza wersja z
+    pełnym opisem CICP dawała czerwień 248,36,0 zamiast 253,0,0 i test to
+    wyłapał;
+  - przewinięcie w pauzie, koniec filmu i ponowne odtworzenie, zepsuty plik;
+  - cykle: brak pozostałych potoków, wątków i deskryptorów oraz zero wątków
+    `gstglcontext`.
+  Pierwsza klatka przychodzi po ok. 210 ms z NVDEC i 105 ms bez niego.
+- Zależności: zamiast modułu multimediów GTK potrzebne są pliki nagłówkowe
+  GStreamera (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`;
+  `gstreamer1-devel`, `gstreamer1-plugins-base-devel`; na Arch i BSD są w
+  pakietach). Bez nich ky-prism się buduje, a strona filmu proponuje inny
+  program.
+
 ## Po 0.17 — podgląd filmów (etap 1)
 
 - Filmy obok zdjęć: MP4, M4V, MOV, MPEG/MPG, MKV, WebM, AVI, WMV i 3GP.

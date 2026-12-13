@@ -1,0 +1,644 @@
+#include "gtkbase.h"
+#include "video_player.h"
+
+void VideoPlayer::applyDecoderRanks() {
+  // GStreamer already prefers NVDEC for H.264/H.265/AV1, not for VP9 (WebM),
+  // VP8 or MPEG-2/4. Decoders the GPU or the system lacks are simply absent.
+  static bool applied = false;
+  if (applied || qgetenv("PRISM_VIDEO_GPU") == "0")
+    return;
+  applied = true;
+  QByteArray ranks = "nvh264dec:300,nvh265dec:300,nvav1dec:300,nvvp9dec:300,"
+                     "nvvp8dec:300,nvmpeg2videodec:300,nvmpeg4videodec:300,"
+                     "nvmpegvideodec:300";
+  const auto own = qgetenv("GST_PLUGIN_FEATURE_RANK");
+  if (!own.isEmpty())
+    ranks += "," + own;
+  qputenv("GST_PLUGIN_FEATURE_RANK", ranks);
+}
+
+#ifndef PRISM_HAVE_GSTREAMER
+
+struct VideoPlayer::Impl {};
+VideoPlayer::VideoPlayer() : d(new Impl) {}
+VideoPlayer::~VideoPlayer() = default;
+bool VideoPlayer::available() { return false; }
+QString VideoPlayer::unavailableReason() {
+  return QStringLiteral("Ta wersja ky-prism nie ma odtwarzacza filmów: "
+                        "zbudowano ją bez GStreamera.");
+}
+bool VideoPlayer::drain(int) { return true; }
+int VideoPlayer::livePipelines() { return 0; }
+int VideoPlayer::stuckPipelines() { return 0; }
+bool VideoPlayer::open(const QString &, const Options &) { return false; }
+void VideoPlayer::close() {}
+bool VideoPlayer::isOpen() const { return false; }
+void VideoPlayer::play() {}
+void VideoPlayer::pause() {}
+bool VideoPlayer::playing() const { return false; }
+bool VideoPlayer::isPrepared() const { return false; }
+bool VideoPlayer::isEnded() const { return false; }
+bool VideoPlayer::seekable() const { return false; }
+qint64 VideoPlayer::durationUs() const { return -1; }
+qint64 VideoPlayer::positionUs() const { return -1; }
+void VideoPlayer::seek(qint64, bool) {}
+void VideoPlayer::setMuted(bool) {}
+bool VideoPlayer::muted() const { return false; }
+
+#else
+
+#include <QFile>
+#include <QStringList>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <gst/app/gstappsink.h>
+#include <gst/gst.h>
+#include <gst/video/video.h>
+#include <mutex>
+#include <optional>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+// GTK converts NV12 itself (on the GPU) from 4.20 on; older GTK gets BGRx.
+constexpr bool gtkTakesNv12 = GTK_CHECK_VERSION(4, 20, 0);
+#if GTK_CHECK_VERSION(4, 14, 0)
+constexpr const char *rgbFormat = "BGRx";
+#else
+constexpr const char *rgbFormat = "BGRA";
+#endif
+// A file that never gets ready (a decoder waiting forever) is reported.
+constexpr gint64 prepareLimitUs = 20 * G_USEC_PER_SEC;
+
+std::atomic_int alive{0};
+
+// A pipeline that has not stopped after this long counts as stuck.
+constexpr gint64 stuckAfterUs = 5 * G_USEC_PER_SEC;
+
+// Closed pipelines are stopped and freed on background threads, one per
+// pipeline: set_state(NULL) waits for the streaming threads, and one stuck
+// inside a decoder or a driver would otherwise hold up the window, or every
+// later video behind it. A stuck pipeline is left behind (a thread cannot be
+// killed) and counted. Never destroyed: its threads may still be busy when
+// main() ends.
+struct Reaper {
+  struct Stop {
+    quint64 id;
+    gint64 since;
+  };
+  std::mutex m;
+  std::condition_variable idle;
+  std::vector<Stop> running;
+  quint64 next = 0;
+  void push(GstElement *pipe) {
+    quint64 id;
+    {
+      std::lock_guard lock(m);
+      id = ++next;
+      running.push_back({id, g_get_monotonic_time()});
+    }
+    auto stop = [this, pipe, id] {
+      gst_element_set_state(pipe, GST_STATE_NULL);
+      gst_object_unref(pipe);
+      std::lock_guard lock(m);
+      std::erase_if(running, [id](const Stop &s) { return s.id == id; });
+      if (running.empty())
+        idle.notify_all();
+    };
+    try {
+      std::thread(stop).detach();
+    } catch (const std::system_error &) {
+      stop(); // no thread to be had: stop it here rather than leak it
+    }
+  }
+  int stuck() {
+    std::lock_guard lock(m);
+    const gint64 now = g_get_monotonic_time();
+    return int(std::count_if(running.begin(), running.end(), [now](const Stop &s) {
+      return now - s.since > stuckAfterUs;
+    }));
+  }
+  bool drain(int ms) {
+    std::unique_lock lock(m);
+    return idle.wait_for(lock, std::chrono::milliseconds(std::max(0, ms)),
+                         [this] { return running.empty(); });
+  }
+};
+Reaper &reaper() {
+  static auto *instance = new Reaper;
+  return *instance;
+}
+
+struct Setup {
+  bool ok = false, deinterlace = false;
+  QString why;
+};
+const Setup &setup() {
+  static const Setup result = [] {
+    Setup s;
+    GError *error = nullptr;
+    if (!gst_init_check(nullptr, nullptr, &error)) {
+      s.why = QStringLiteral("Nie można uruchomić GStreamera: %1")
+                  .arg(error ? QString::fromUtf8(error->message) : QString());
+      g_clear_error(&error);
+      return s;
+    }
+    QStringList missing;
+    for (const char *name :
+         {"playbin", "appsink", "videoconvert", "videoscale", "videoflip"}) {
+      if (GstElementFactory *factory = gst_element_factory_find(name))
+        gst_object_unref(factory);
+      else
+        missing << QString::fromLatin1(name);
+    }
+    if (!missing.isEmpty()) {
+      s.why = QStringLiteral("Brak elementów GStreamera: %1")
+                  .arg(missing.join(QStringLiteral(", ")));
+      return s;
+    }
+    if (GstElementFactory *factory = gst_element_factory_find("deinterlace")) {
+      s.deinterlace = true;
+      gst_object_unref(factory);
+    }
+    s.ok = true;
+    return s;
+  }();
+  return result;
+}
+
+// One decoded frame, copied out of GStreamer's buffer: holding GStreamer's
+// own buffer in a texture could starve the decoder's buffer pool while GTK
+// keeps the texture, and stall the video.
+struct Picture {
+  GBytes *bytes = nullptr;
+  int width = 0, height = 0;
+  bool nv12 = false, fullRange = false;
+  int primaries = 1, transfer = 1, matrix = 1; // ISO/IEC 23091-4 (CICP)
+  qint64 positionUs = -1;
+};
+
+bool copyFrame(GstSample *sample, Picture &out) {
+  GstCaps *caps = gst_sample_get_caps(sample);
+  GstBuffer *buffer = gst_sample_get_buffer(sample);
+  GstVideoInfo info;
+  if (!caps || !buffer || !gst_video_info_from_caps(&info, caps))
+    return false;
+  GstVideoFrame frame;
+  if (!gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ))
+    return false;
+  const bool nv12 = GST_VIDEO_INFO_FORMAT(&info) == GST_VIDEO_FORMAT_NV12;
+  // 4:2:0 needs even sizes: an odd last column or row is left out.
+  const int width = GST_VIDEO_INFO_WIDTH(&info) & (nv12 ? ~1 : ~0);
+  const int height = GST_VIDEO_INFO_HEIGHT(&info) & (nv12 ? ~1 : ~0);
+  if (width < 2 || height < 2 || width > 16384 || height > 16384) {
+    gst_video_frame_unmap(&frame);
+    return false;
+  }
+  const gsize row = nv12 ? gsize(width) : gsize(width) * 4;
+  const gsize size = nv12 ? row * height + row * (height / 2) : row * height;
+  auto *data = static_cast<guint8 *>(g_try_malloc(size));
+  if (!data) {
+    gst_video_frame_unmap(&frame);
+    return false;
+  }
+  auto copyPlane = [&](guint plane, int rows, guint8 *to) {
+    const auto *from =
+        static_cast<const guint8 *>(GST_VIDEO_FRAME_PLANE_DATA(&frame, plane));
+    const gsize stride = gsize(GST_VIDEO_FRAME_PLANE_STRIDE(&frame, plane));
+    for (int y = 0; y < rows; ++y)
+      std::memcpy(to + row * gsize(y), from + stride * gsize(y), row);
+  };
+  copyPlane(0, height, data);
+  if (nv12)
+    copyPlane(1, height / 2, data + row * gsize(height));
+  gst_video_frame_unmap(&frame);
+
+  out.bytes = g_bytes_new_take(data, size);
+  out.width = width;
+  out.height = height;
+  out.nv12 = nv12;
+  const GstVideoColorimetry &c = info.colorimetry;
+  out.fullRange = c.range == GST_VIDEO_COLOR_RANGE_0_255;
+  out.matrix = int(gst_video_color_matrix_to_iso(c.matrix));
+  out.transfer = int(gst_video_transfer_function_to_iso(c.transfer));
+  out.primaries = int(gst_video_color_primaries_to_iso(c.primaries));
+  const GstSegment *segment = gst_sample_get_segment(sample);
+  const GstClockTime pts = GST_BUFFER_PTS(buffer);
+  if (segment && GST_CLOCK_TIME_IS_VALID(pts)) {
+    const guint64 time =
+        gst_segment_to_stream_time(segment, GST_FORMAT_TIME, pts);
+    if (GST_CLOCK_TIME_IS_VALID(time))
+      out.positionUs = qint64(time / 1000);
+  }
+  return true;
+}
+
+#if GTK_CHECK_VERSION(4, 20, 0)
+GdkColorState *yuvState(const Picture &p) {
+  GdkCicpParams *params = gdk_cicp_params_new();
+  auto build = [&](int primaries, int transfer, int matrix) {
+    gdk_cicp_params_set_color_primaries(params, guint(primaries));
+    gdk_cicp_params_set_transfer_function(params, guint(transfer));
+    gdk_cicp_params_set_matrix_coefficients(params, guint(matrix));
+    gdk_cicp_params_set_range(params, p.fullRange ? GDK_CICP_RANGE_FULL
+                                                  : GDK_CICP_RANGE_NARROW);
+    return gdk_cicp_params_build_color_state(params, nullptr);
+  };
+  // SDR video: only the file's YUV matrix, the result taken as sRGB, as
+  // GStreamer's videoconvert and ffmpeg show it (no primaries or transfer
+  // conversion, which would tint saturated colours). HDR (PQ, HLG) keeps its
+  // own description so GTK maps it to the screen.
+  const bool hdr = p.transfer == 16 || p.transfer == 18;
+  GdkColorState *state = build(hdr ? p.primaries : 1, hdr ? p.transfer : 13,
+                               p.matrix);
+  if (!state)
+    state = build(1, 13, p.matrix);
+  if (!state)
+    state = build(1, 13, 1);
+  g_object_unref(params);
+  return state;
+}
+#endif
+
+GdkTexture *makeTexture(const Picture &p) {
+#if GTK_CHECK_VERSION(4, 20, 0)
+  if (p.nv12) {
+    GdkMemoryTextureBuilder *builder = gdk_memory_texture_builder_new();
+    gdk_memory_texture_builder_set_bytes(builder, p.bytes);
+    gdk_memory_texture_builder_set_width(builder, p.width);
+    gdk_memory_texture_builder_set_height(builder, p.height);
+    gdk_memory_texture_builder_set_format(builder, GDK_MEMORY_G8_B8R8_420);
+    gdk_memory_texture_builder_set_stride_for_plane(builder, 0, gsize(p.width));
+    gdk_memory_texture_builder_set_stride_for_plane(builder, 1, gsize(p.width));
+    gdk_memory_texture_builder_set_offset(builder, 0, 0);
+    gdk_memory_texture_builder_set_offset(builder, 1,
+                                          gsize(p.width) * gsize(p.height));
+    if (GdkColorState *state = yuvState(p)) {
+      gdk_memory_texture_builder_set_color_state(builder, state);
+      gdk_color_state_unref(state);
+    }
+    GdkTexture *texture = gdk_memory_texture_builder_build(builder);
+    g_object_unref(builder);
+    return texture;
+  }
+#endif
+#if GTK_CHECK_VERSION(4, 14, 0)
+  constexpr GdkMemoryFormat format = GDK_MEMORY_B8G8R8X8;
+#else
+  constexpr GdkMemoryFormat format = GDK_MEMORY_B8G8R8A8;
+#endif
+  return gdk_memory_texture_new(p.width, p.height, format, p.bytes,
+                                gsize(p.width) * 4);
+}
+} // namespace
+
+// The only state GStreamer's streaming threads touch. Shared by reference
+// count, so nothing of the player is ever finalized on such a thread.
+struct VideoSlot {
+  std::mutex m;
+  bool closed = false, queued = false;
+  std::optional<Picture> pending;
+  VideoPlayer::Impl *owner = nullptr; // main thread only, valid until closed
+  ~VideoSlot() {
+    if (pending)
+      g_bytes_unref(pending->bytes);
+  }
+};
+using SlotRef = std::shared_ptr<VideoSlot>;
+
+struct VideoPlayer::Impl {
+  VideoPlayer *q;
+  GstElement *pipe = nullptr;
+  GstBus *bus = nullptr;
+  SlotRef slot;
+  guint tick = 0;
+  bool wantPlaying = false, prepared = false, ended = false, canSeek = false,
+       mute = false;
+  qint64 duration = -1, lastFrameUs = -1;
+  gint64 openedAt = 0;
+
+  explicit Impl(VideoPlayer *owner) : q(owner) {}
+  void show(const Picture &p) {
+    GdkTexture *texture = makeTexture(p);
+    if (!texture)
+      return;
+    if (p.positionUs >= 0)
+      lastFrameUs = p.positionUs;
+    if (q->frame)
+      q->frame(texture, p.positionUs);
+    g_object_unref(texture);
+  }
+  void queryDuration() {
+    gint64 value = -1;
+    duration = pipe && gst_element_query_duration(pipe, GST_FORMAT_TIME, &value) &&
+                       value > 0
+                   ? value / 1000
+                   : -1;
+  }
+  void querySeekable() {
+    canSeek = false;
+    GstQuery *query = gst_query_new_seeking(GST_FORMAT_TIME);
+    if (gst_element_query(pipe, query)) {
+      gboolean seekable = FALSE;
+      gst_query_parse_seeking(query, nullptr, &seekable, nullptr, nullptr);
+      canSeek = seekable;
+    }
+    gst_query_unref(query);
+  }
+  void handle(GstMessage *message, GstElement *own) {
+    switch (GST_MESSAGE_TYPE(message)) {
+    case GST_MESSAGE_ERROR: {
+      GError *error = nullptr;
+      gchar *debug = nullptr;
+      gst_message_parse_error(message, &error, &debug);
+      const QString text =
+          error ? QString::fromUtf8(error->message).left(300) : QString();
+      g_clear_error(&error);
+      g_free(debug);
+      if (q->failed)
+        q->failed(text);
+      break;
+    }
+    case GST_MESSAGE_EOS:
+      ended = true;
+      if (q->ended)
+        q->ended();
+      break;
+    case GST_MESSAGE_ASYNC_DONE:
+      if (GST_MESSAGE_SRC(message) == GST_OBJECT(own) && !prepared) {
+        prepared = true;
+        queryDuration();
+        querySeekable();
+        if (q->prepared)
+          q->prepared();
+      }
+      break;
+    case GST_MESSAGE_DURATION_CHANGED:
+      queryDuration();
+      break;
+    case GST_MESSAGE_LATENCY:
+      gst_bin_recalculate_latency(GST_BIN(own));
+      break;
+    case GST_MESSAGE_CLOCK_LOST:
+      if (wantPlaying && !ended) {
+        gst_element_set_state(own, GST_STATE_PAUSED);
+        gst_element_set_state(own, GST_STATE_PLAYING);
+      }
+      break;
+    default:
+      break;
+    }
+  }
+  // Every 100 ms while a file is open: GStreamer's messages, then progress.
+  void poll() {
+    // A callback may close the player (or open the next file): keep our own
+    // references and stop as soon as the pipeline is no longer ours.
+    GstElement *own = GST_ELEMENT(gst_object_ref(pipe));
+    GstBus *messages = GST_BUS(gst_object_ref(bus));
+    while (pipe == own) {
+      GstMessage *message = gst_bus_pop(messages);
+      if (!message)
+        break;
+      handle(message, own);
+      gst_message_unref(message);
+    }
+    if (pipe == own && !prepared &&
+        g_get_monotonic_time() - openedAt > prepareLimitUs) {
+      openedAt = G_MAXINT64 / 2; // once
+      if (q->failed)
+        q->failed(QStringLiteral("Film nie jest gotowy po 20 s."));
+    }
+    if (pipe == own && q->progress)
+      q->progress();
+    gst_object_unref(messages);
+    gst_object_unref(own);
+  }
+};
+
+namespace {
+GstFlowReturn deliver(GstAppSink *sink, bool preroll, gpointer data) {
+  const SlotRef &slot = *static_cast<SlotRef *>(data);
+  GstSample *sample = preroll ? gst_app_sink_try_pull_preroll(sink, 0)
+                              : gst_app_sink_try_pull_sample(sink, 0);
+  if (!sample)
+    return GST_FLOW_OK;
+  {
+    std::lock_guard lock(slot->m);
+    if (slot->closed) {
+      gst_sample_unref(sample);
+      return GST_FLOW_OK;
+    }
+  }
+  Picture picture;
+  const bool copied = copyFrame(sample, picture);
+  gst_sample_unref(sample);
+  if (!copied)
+    return GST_FLOW_OK;
+  bool schedule = false;
+  {
+    std::lock_guard lock(slot->m);
+    if (slot->closed) {
+      g_bytes_unref(picture.bytes);
+      return GST_FLOW_OK;
+    }
+    if (slot->pending)
+      g_bytes_unref(slot->pending->bytes); // only the newest frame counts
+    slot->pending = picture;
+    schedule = !std::exchange(slot->queued, true);
+  }
+  if (schedule)
+    g_idle_add_full(
+        G_PRIORITY_DEFAULT,
+        +[](gpointer data) -> gboolean {
+          const SlotRef &slot = *static_cast<SlotRef *>(data);
+          std::optional<Picture> picture;
+          VideoPlayer::Impl *owner = nullptr;
+          {
+            std::lock_guard lock(slot->m);
+            slot->queued = false;
+            if (slot->closed)
+              return G_SOURCE_REMOVE;
+            picture.swap(slot->pending);
+            owner = slot->owner;
+          }
+          if (picture) {
+            owner->show(*picture);
+            g_bytes_unref(picture->bytes);
+          }
+          return G_SOURCE_REMOVE;
+        },
+        new SlotRef(slot),
+        +[](gpointer data) { delete static_cast<SlotRef *>(data); });
+  return GST_FLOW_OK;
+}
+} // namespace
+
+VideoPlayer::VideoPlayer() : d(new Impl(this)) {}
+VideoPlayer::~VideoPlayer() { close(); }
+bool VideoPlayer::available() { return setup().ok; }
+QString VideoPlayer::unavailableReason() { return setup().why; }
+bool VideoPlayer::drain(int timeoutMs) { return reaper().drain(timeoutMs); }
+int VideoPlayer::livePipelines() { return alive.load(); }
+int VideoPlayer::stuckPipelines() { return reaper().stuck(); }
+
+bool VideoPlayer::open(const QString &path, const Options &options) {
+  close();
+  if (!available())
+    return false;
+  GError *error = nullptr;
+  gchar *uri = gst_filename_to_uri(QFile::encodeName(path).constData(), &error);
+  g_clear_error(&error);
+  if (!uri)
+    return false;
+  // Rotation from the file's orientation tag (phones), square pixels, and the
+  // one pixel format GTK takes best. Every step passes through untouched when
+  // the decoder already delivers that.
+  GstElement *video = gst_parse_bin_from_description(
+      "videoconvert n-threads=4 ! videoflip video-direction=auto ! "
+      "videoscale ! appsink name=frames",
+      TRUE, &error);
+  g_clear_error(&error);
+  // Classic playbin (decodebin2), not playbin3: GStreamer 1.28's decodebin3
+  // can deadlock when the pipeline is stopped while a file is still exposing
+  // its streams (decodebin3's reset holds its selection lock while waiting
+  // for a multiqueue thread that waits for that lock), i.e. exactly when
+  // arrows switch videos quickly. ky-prism needs none of playbin3's extras.
+  GstElement *pipe = gst_element_factory_make("playbin", nullptr);
+  if (!video || !pipe) {
+    g_free(uri);
+    if (video)
+      gst_object_unref(gst_object_ref_sink(video));
+    if (pipe)
+      gst_object_unref(gst_object_ref_sink(pipe));
+    return false;
+  }
+  gst_object_ref_sink(pipe);
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(video), "frames");
+  GstCaps *caps = gst_caps_new_simple(
+      "video/x-raw", "format", G_TYPE_STRING,
+      gtkTakesNv12 && !options.rgb ? "NV12" : rgbFormat, "pixel-aspect-ratio",
+      GST_TYPE_FRACTION, 1, 1, nullptr);
+  g_object_set(sink, "caps", caps, "sync", TRUE, "max-buffers", 2u, "drop",
+               TRUE, "enable-last-sample", FALSE, "qos", TRUE, nullptr);
+  gst_caps_unref(caps);
+  auto slot = std::make_shared<VideoSlot>();
+  slot->owner = d.get();
+  GstAppSinkCallbacks callbacks{};
+  callbacks.new_preroll = +[](GstAppSink *s, gpointer data) {
+    return deliver(s, true, data);
+  };
+  callbacks.new_sample = +[](GstAppSink *s, gpointer data) {
+    return deliver(s, false, data);
+  };
+  gst_app_sink_set_callbacks(
+      GST_APP_SINK(sink), &callbacks, new SlotRef(slot),
+      +[](gpointer data) { delete static_cast<SlotRef *>(data); });
+  gst_object_unref(sink);
+  // Video, audio and software volume; subtitles are not drawn.
+  const guint flags = 0x1 | 0x2 | 0x10 | (setup().deinterlace ? 0x200 : 0);
+  g_object_set(pipe, "uri", uri, "video-sink", video, "flags", flags, "mute",
+               gboolean(d->mute), nullptr);
+  g_free(uri);
+  if (options.silentAudio) {
+    GstElement *audio = gst_element_factory_make("fakesink", nullptr);
+    g_object_set(audio, "sync", TRUE, nullptr);
+    g_object_set(pipe, "audio-sink", audio, nullptr);
+  }
+  ++alive;
+  g_object_weak_ref(
+      G_OBJECT(pipe), +[](gpointer, GObject *) { --alive; }, nullptr);
+  d->pipe = pipe;
+  d->bus = gst_element_get_bus(pipe);
+  d->slot = std::move(slot);
+  d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
+  d->duration = d->lastFrameUs = -1;
+  d->openedAt = g_get_monotonic_time();
+  d->tick = g_timeout_add(
+      100,
+      +[](gpointer data) -> gboolean {
+        static_cast<Impl *>(data)->poll();
+        return G_SOURCE_CONTINUE;
+      },
+      d.get());
+  // A failure arrives as an error message on the bus.
+  gst_element_set_state(pipe, GST_STATE_PAUSED);
+  return true;
+}
+
+void VideoPlayer::close() {
+  if (!d->pipe)
+    return;
+  g_source_remove(d->tick);
+  d->tick = 0;
+  {
+    std::lock_guard lock(d->slot->m);
+    d->slot->closed = true;
+    if (d->slot->pending) {
+      g_bytes_unref(d->slot->pending->bytes);
+      d->slot->pending.reset();
+    }
+  }
+  d->slot.reset();
+  gst_object_unref(d->bus);
+  d->bus = nullptr;
+  reaper().push(std::exchange(d->pipe, nullptr));
+  d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
+  d->duration = d->lastFrameUs = -1;
+}
+
+bool VideoPlayer::isOpen() const { return d->pipe; }
+void VideoPlayer::play() {
+  if (!d->pipe)
+    return;
+  d->wantPlaying = true;
+  gst_element_set_state(d->pipe, GST_STATE_PLAYING);
+  if (d->ended)
+    seek(0);
+}
+void VideoPlayer::pause() {
+  if (!d->pipe)
+    return;
+  d->wantPlaying = false;
+  gst_element_set_state(d->pipe, GST_STATE_PAUSED);
+}
+bool VideoPlayer::playing() const {
+  return d->pipe && d->wantPlaying && !d->ended;
+}
+bool VideoPlayer::isPrepared() const { return d->prepared; }
+bool VideoPlayer::isEnded() const { return d->ended; }
+bool VideoPlayer::seekable() const { return d->canSeek; }
+qint64 VideoPlayer::durationUs() const { return d->duration; }
+qint64 VideoPlayer::positionUs() const {
+  gint64 value = -1;
+  if (d->pipe && gst_element_query_position(d->pipe, GST_FORMAT_TIME, &value) &&
+      value >= 0)
+    return value / 1000;
+  return d->lastFrameUs;
+}
+void VideoPlayer::seek(qint64 us, bool exact) {
+  if (!d->pipe || !d->prepared)
+    return;
+  us = std::max<qint64>(0, us);
+  if (d->duration > 0)
+    us = std::min(us, d->duration);
+  const auto flags = GstSeekFlags(
+      GST_SEEK_FLAG_FLUSH |
+      (exact ? GST_SEEK_FLAG_ACCURATE
+             : GST_SEEK_FLAG_KEY_UNIT | GST_SEEK_FLAG_SNAP_NEAREST));
+  if (gst_element_seek_simple(d->pipe, GST_FORMAT_TIME, flags,
+                              gint64(us) * 1000))
+    d->ended = false;
+}
+void VideoPlayer::setMuted(bool muted) {
+  d->mute = muted;
+  if (d->pipe)
+    g_object_set(d->pipe, "mute", gboolean(muted), nullptr);
+}
+bool VideoPlayer::muted() const { return d->mute; }
+
+#endif

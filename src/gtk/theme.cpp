@@ -331,6 +331,10 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-video { background-color: #000000; }
 .prism-video-notice { background-color: rgba(0, 0, 0, 0.6); border-radius: 12px; padding: 18px 22px; }
 .prism-video-notice label { color: #f0f0f0; }
+.prism-video-controls { background-color: rgba(0, 0, 0, 0.55); border-radius: 12px; padding: 4px 10px; color: #f0f0f0; }
+.prism-video-controls button { color: #f0f0f0; background: none; border: none; box-shadow: none; min-width: 30px; min-height: 30px; }
+.prism-video-controls button:hover { background-color: rgba(255, 255, 255, 0.12); }
+.prism-video-time { color: #f0f0f0; font-feature-settings: "tnum"; margin: 0 4px; }
 .prism-hello { font-size: 1.55em; font-weight: 600; }
 .prism-exif { border-left: 1px solid EDGE; }
 .prism-exif textview, .prism-exif textview text { background: none; color: FG; }

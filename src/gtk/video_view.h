@@ -4,11 +4,12 @@
 #include <functional>
 #include <memory>
 
-// The video page: GTK's own player (GtkVideo, GStreamer underneath), created
+// The video page: our own player (VideoPlayer: GStreamer decodes, frames are
+// shown as textures in a GtkPicture) with a small control bar. It is created
 // only when the first video is opened, so browsing photos never starts the
 // media framework. A file reaches the player only after it passed the content
 // check and a probe by ffprobe in a sandboxed child process; leaving the page
-// tears the pipeline down.
+// closes the pipeline without waiting for it.
 class VideoView {
   struct Impl;
   std::unique_ptr<Impl> d;

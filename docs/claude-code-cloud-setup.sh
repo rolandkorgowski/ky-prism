@@ -12,4 +12,6 @@ apt-get install -y -q --no-install-recommends \
   libgtk-4-dev libepoxy-dev libvips-dev libraw-dev liblcms2-dev libjpeg-dev zlib1g-dev \
   libglvnd-dev libegl-dev libgl-dev libgl1-mesa-dri \
   util-linux udisks2 desktop-file-utils xdg-utils \
+  ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   xvfb xauth

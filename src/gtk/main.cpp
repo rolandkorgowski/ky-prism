@@ -4,12 +4,15 @@
 #include "language.h"
 #include "nvjpeg_backend.h"
 #include "theme.h"
+#include "video_player.h"
 #include "window.h"
 #include <QAbstractEventDispatcher>
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
 #include <QTemporaryDir>
+#include <cstdio>
+#include <cstdlib>
 #include <glib-unix.h>
 #include <iostream>
 #include <vips/vips8>
@@ -38,21 +41,8 @@ int main(int argc, char **argv) {
   // through another API. An explicit GSK_RENDERER still wins.
   if (qEnvironmentVariableIsEmpty("GSK_RENDERER"))
     qputenv("GSK_RENDERER", "gl");
-  // Videos: NVIDIA's decoders (NVDEC) before the software ones for every
-  // codec they cover; GStreamer already prefers them for H.264/H.265/AV1,
-  // not for VP9 (WebM), VP8 or MPEG-2/4. Decoders the GPU or the system lacks
-  // are simply not there; the user's own ranks, listed after ours, win.
-  // PRISM_VIDEO_GPU=0 leaves GStreamer's defaults.
-  if (qgetenv("PRISM_VIDEO_GPU") != "0") {
-    QByteArray ranks =
-        "nvh264dec:300,nvh265dec:300,nvav1dec:300,nvvp9dec:300,"
-        "nvvp8dec:300,nvmpeg2videodec:300,nvmpeg4videodec:300,"
-        "nvmpegvideodec:300";
-    const auto own = qgetenv("GST_PLUGIN_FEATURE_RANK");
-    if (!own.isEmpty())
-      ranks += "," + own;
-    qputenv("GST_PLUGIN_FEATURE_RANK", ranks);
-  }
+  // Videos: NVIDIA's decoders first (PRISM_VIDEO_GPU=0 leaves GStreamer's).
+  VideoPlayer::applyDecoderRanks();
   if (VIPS_INIT(argv[0]))
     return 1;
   vips_concurrency_set(4);
@@ -126,6 +116,12 @@ int main(int argc, char **argv) {
     if (pump)
       g_source_remove(pump);
     g_main_loop_unref(loop);
+    // Closed videos stop on background threads. A decoder stuck inside its
+    // driver must not keep a closed window's process alive: give them 3 s.
+    if (!VideoPlayer::drain(3000)) {
+      std::fflush(nullptr);
+      std::_Exit(rc);
+    }
     // Release vendor contexts while Qt and the decoder runtime still exist,
     // rather than depending on global/static destructor ordering at exit.
     NvjpegBackend::shutdown();

@@ -44,8 +44,10 @@ References checked 2026-10-23:
 
 The installer also tries `ffmpeg-free` and `gstreamer1-plugin-libav` (EPEL)
 and `gstreamer1`, `gstreamer1-plugins-base`, `-good`, `-bad-free` and
-`-ugly-free` (AppStream) in a separate step that never fails the
-installation. EPEL's ffmpeg has no H.264, HEVC, VC-1/WMV3 decoders and RHEL
+`-ugly-free` (AppStream), plus `gstreamer1-devel` and
+`gstreamer1-plugins-base-devel` (CRB) to build the player, in a separate step
+that never fails the installation. Without the -devel packages ky-prism is
+built without its player and offers another application for videos. EPEL's ffmpeg has no H.264, HEVC, VC-1/WMV3 decoders and RHEL
 has no software AV1 decoder for GStreamer, so phone videos and HEIC photos
 need RPM Fusion (https://rpmfusion.org/Configuration, then
 `dnf install libavcodec-freeworld libheif-freeworld`). The installer never

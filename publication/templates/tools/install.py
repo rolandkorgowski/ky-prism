@@ -39,17 +39,19 @@ DNF = ['gcc-c++','make','cmake','pkgconf-pkg-config','python3','qt6-qtbase-devel
 ARCH = ['base-devel','cmake','pkgconf','python','qt6-base','gtk4','libepoxy','libvips',
         'libheif','libraw','libglvnd','libjpeg-turbo','lcms2','zlib','util-linux','udisks2',
         'desktop-file-utils','xdg-utils','xorg-xwayland']
-# Optional video preview (ffmpeg thumbnails, GStreamer playback in GTK). A
-# separate transaction that never fails the installation. Ubuntu 24.04 needs
-# libgtk-4-media-gstreamer by name (only Recommended); on 26.04 libgtk-4-1
-# provides it. Enterprise Linux: ffmpeg-free and gst-libav come from EPEL;
-# H.264/HEVC need RPM Fusion, which is never added automatically.
+# Optional video preview: ffmpeg thumbnails and ky-prism's own GStreamer
+# player, which needs GStreamer's development files to build (Arch ships them
+# with the libraries). A separate transaction that never fails the
+# installation. Enterprise Linux: ffmpeg-free and gst-libav come from EPEL,
+# the -devel packages from CRB; H.264/HEVC need RPM Fusion, which is never
+# added automatically.
 VIDEO = {
  'apt': ['ffmpeg','gstreamer1.0-tools','gstreamer1.0-plugins-base','gstreamer1.0-plugins-good',
-         'gstreamer1.0-plugins-bad','gstreamer1.0-plugins-ugly','gstreamer1.0-libav','gstreamer1.0-gl',
-         'libgtk-4-media-gstreamer'],
+         'gstreamer1.0-plugins-bad','gstreamer1.0-plugins-ugly','gstreamer1.0-libav',
+         'gstreamer1.0-pulseaudio','libgstreamer1.0-dev','libgstreamer-plugins-base1.0-dev'],
  'dnf': ['ffmpeg-free','gstreamer1','gstreamer1-plugins-base','gstreamer1-plugins-good',
-         'gstreamer1-plugins-bad-free','gstreamer1-plugins-ugly-free','gstreamer1-plugin-libav'],
+         'gstreamer1-plugins-bad-free','gstreamer1-plugins-ugly-free','gstreamer1-plugin-libav',
+         'gstreamer1-devel','gstreamer1-plugins-base-devel'],
  'arch': ['ffmpeg','gstreamer','gst-plugins-base','gst-plugins-good','gst-plugins-bad','gst-plugins-ugly',
           'gst-libav'],
 }

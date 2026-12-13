@@ -19,6 +19,7 @@
 #include "print_layout.h"
 #include "settings.h"
 #include "theme.h"
+#include "video_player.h"
 #include "video_source.h"
 #include "video_view.h"
 #include "window.h"
@@ -2305,6 +2306,8 @@ int main(int argc, char **argv) {
     qputenv("MESA_SHADER_CACHE_DIR", (userCache + "/mesa_shader_cache").toUtf8());
   qputenv("XDG_CACHE_HOME", (home.path() + "/cache").toUtf8());
   qputenv("PRISM_LANGUAGE", "pl");
+  // Videos decode as in the program: NVIDIA first (the same ranks as main).
+  VideoPlayer::applyDecoderRanks();
   qunsetenv("PRISM_UI_OPACITY");
   if (qEnvironmentVariableIsEmpty("GSK_RENDERER"))
     qputenv("GSK_RENDERER", "gl");

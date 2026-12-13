@@ -1,6 +1,8 @@
 #include "gtkbase.h"
 #include "video_view.h"
+#include "icons.h"
 #include "ui_text.h"
+#include "video_player.h"
 #include "video_source.h"
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -13,6 +15,7 @@ namespace {
 struct Preflight {
   quint64 generation = 0;
   QString problem;
+  bool offerExternal = false;
   VideoSource::Info info;
   bool probed = false;
 };
@@ -21,12 +24,15 @@ struct Preflight {
 struct VideoView::Impl {
   VideoView *q;
   GtkWindow *window;
-  GtkWidget *root = nullptr, *video = nullptr, *notice = nullptr,
-            *noticeText = nullptr, *external = nullptr;
+  GtkWidget *root = nullptr, *picture = nullptr, *notice = nullptr,
+            *noticeText = nullptr, *external = nullptr, *controls = nullptr,
+            *playButton = nullptr, *muteButton = nullptr, *timeLabel = nullptr,
+            *slider = nullptr;
   GtkEventController *click = nullptr;
-  GtkMediaStream *stream = nullptr;
+  VideoPlayer player;
   QString path, error;
   quint64 generation = 0;
+  gint64 draggedAt = 0; // the slider follows playback again 400 ms later
   // Short pause before the checks start: arrowing through a folder never
   // builds and tears down a pipeline per file.
   QTimer dwell;
@@ -41,22 +47,33 @@ struct VideoView::Impl {
     QObject::connect(&dwell, &QTimer::timeout, [this] { check(); });
     QObject::connect(&watcher, &QFutureWatcher<Preflight>::finished,
                      [this] { checked(); });
+    player.frame = [this](GdkTexture *frame, qint64) {
+      if (root)
+        gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(frame));
+    };
+    player.prepared = [this] { prepared(); };
+    player.progress = [this] { showProgress(); };
+    player.ended = [this] { showProgress(); };
+    player.failed = [this](const QString &text) { failed(text); };
   }
   ~Impl() {
     dwell.stop();
     cancel->store(true);
     watcher.disconnect();
+    player.frame = {};
+    player.prepared = player.progress = player.ended = {};
+    player.failed = {};
+    player.close();
     if (root) {
-      release();
       // Nothing that calls back into this object outlives it: the click
-      // handler and the button go; the bare page stays with the window.
+      // handler, the button and the controls go; the bare page stays with
+      // the window.
       g_object_remove_weak_pointer(G_OBJECT(root),
                                    reinterpret_cast<gpointer *>(&root));
       gtk_widget_remove_controller(root, click);
       gtk_overlay_remove_overlay(GTK_OVERLAY(root), notice);
-    } else if (stream) {
-      g_signal_handlers_disconnect_by_data(stream, this);
-      g_clear_object(&stream);
+      gtk_overlay_remove_overlay(GTK_OVERLAY(root), controls);
+      gtk_picture_set_paintable(GTK_PICTURE(picture), nullptr);
     }
     pool.waitForDone();
   }
@@ -70,12 +87,11 @@ struct VideoView::Impl {
     gtk_widget_set_visible(notice, !text.isEmpty());
   }
   void release() {
-    if (!stream)
-      return;
-    g_signal_handlers_disconnect_by_data(stream, this);
-    gtk_media_stream_pause(stream);
-    gtk_video_set_media_stream(GTK_VIDEO(video), nullptr);
-    g_clear_object(&stream);
+    player.close();
+    if (root) {
+      gtk_picture_set_paintable(GTK_PICTURE(picture), nullptr);
+      gtk_widget_set_visible(controls, FALSE);
+    }
   }
   void check() {
     cancel->store(true);
@@ -87,7 +103,16 @@ struct VideoView::Impl {
       Preflight result;
       result.generation = current;
       result.problem = VideoSource::checkFile(file);
-      if (!result.problem.isEmpty() || VideoSource::ffprobe().isEmpty())
+      if (!result.problem.isEmpty())
+        return result;
+      // The first call starts GStreamer, which may scan its plug-ins for a
+      // few seconds after an update: never on the main thread.
+      if (!VideoPlayer::available()) {
+        result.problem = VideoPlayer::unavailableReason();
+        result.offerExternal = true;
+        return result;
+      }
+      if (VideoSource::ffprobe().isEmpty())
         return result;
       try {
         result.info = VideoSource::probe(file, token);
@@ -104,26 +129,22 @@ struct VideoView::Impl {
       return;
     if (!result.problem.isEmpty()) {
       error = result.problem;
-      showNotice(error, false);
+      showNotice(error, result.offerExternal);
       say(error);
       return;
     }
     describe(result);
-    stream = gtk_media_file_new_for_filename(QFile::encodeName(path).constData());
-    Gx::connect(
-        stream, "notify::error",
-        +[](GtkMediaStream *, GParamSpec *, gpointer data) {
-          static_cast<Impl *>(data)->failed();
-        },
-        this);
-    Gx::connect(
-        stream, "notify::prepared",
-        +[](GtkMediaStream *, GParamSpec *, gpointer data) {
-          static_cast<Impl *>(data)->prepared();
-        },
-        this);
-    gtk_video_set_media_stream(GTK_VIDEO(video), stream);
+    if (!player.open(path)) {
+      error = VideoPlayer::available()
+                  ? QString("Nie można otworzyć pliku.")
+                  : VideoPlayer::unavailableReason();
+      showNotice(error, true);
+      say(error);
+      return;
+    }
+    player.play();
     showNotice({}, false);
+    showControls();
   }
   void describe(const Preflight &result) {
     if (!q->metadata)
@@ -146,24 +167,46 @@ struct VideoView::Impl {
     q->metadata(rows.join('\n'));
   }
   void prepared() {
-    if (!stream || !gtk_media_stream_is_prepared(stream))
-      return;
-    const gint64 duration = gtk_media_stream_get_duration(stream);
-    say(duration > 0
+    const qint64 duration = player.durationUs();
+    const QString text =
+        duration > 0
             ? QString("Film • %1").arg(VideoSource::durationText(duration / 1000))
-            : QString("Film"));
+            : QString("Film");
+    say(text);
+    showControls();
   }
-  void failed() {
-    if (!stream)
-      return;
-    const GError *problem = gtk_media_stream_get_error(stream);
-    if (!problem)
-      return;
-    error = QString("Nie można odtworzyć filmu: %1")
-                .arg(QString::fromUtf8(problem->message).left(300));
+  void failed(const QString &problem) {
+    error = QString("Nie można odtworzyć filmu: %1").arg(problem.left(300));
     release();
     showNotice(error, true);
     say(error);
+  }
+  void showControls() {
+    if (!root)
+      return;
+    gtk_widget_set_visible(controls, player.isOpen());
+    showProgress();
+  }
+  void showProgress() {
+    if (!root || !player.isOpen())
+      return;
+    Icons::rename(Ui::buttonIcon(playButton),
+                  player.playing() ? "pause" : "play");
+    Icons::rename(Ui::buttonIcon(muteButton),
+                  player.muted() ? "muted" : "volume");
+    const qint64 duration = player.durationUs();
+    qint64 position = std::max<qint64>(0, player.positionUs());
+    if (duration > 0)
+      position = std::min(position, duration);
+    QString shown = VideoSource::durationText(position / 1000);
+    if (duration > 0)
+      shown += " / " + VideoSource::durationText(duration / 1000);
+    Ui::literal(timeLabel, shown);
+    gtk_widget_set_sensitive(slider, duration > 0 && player.seekable());
+    if (duration > 0 && g_get_monotonic_time() - draggedAt > 400000) {
+      gtk_range_set_range(GTK_RANGE(slider), 0, double(duration) / 1e6);
+      gtk_range_set_value(GTK_RANGE(slider), double(position) / 1e6);
+    }
   }
   void openElsewhere() {
     if (path.isEmpty())
@@ -188,10 +231,13 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
   gtk_widget_set_vexpand(d->root, TRUE);
   gtk_widget_set_focusable(d->root, TRUE);
   Gx::addClass(d->root, "prism-video");
-  d->video = gtk_video_new();
-  gtk_video_set_autoplay(GTK_VIDEO(d->video), TRUE);
-  gtk_video_set_loop(GTK_VIDEO(d->video), FALSE);
-  gtk_overlay_set_child(GTK_OVERLAY(d->root), d->video);
+  d->picture = gtk_picture_new();
+  gtk_picture_set_content_fit(GTK_PICTURE(d->picture), GTK_CONTENT_FIT_CONTAIN);
+  gtk_picture_set_can_shrink(GTK_PICTURE(d->picture), TRUE);
+  gtk_widget_set_hexpand(d->picture, TRUE);
+  gtk_widget_set_vexpand(d->picture, TRUE);
+  gtk_overlay_set_child(GTK_OVERLAY(d->root), d->picture);
+
   d->notice = Gx::vbox(10);
   Gx::addClass(d->notice, "prism-video-notice");
   gtk_widget_set_halign(d->notice, GTK_ALIGN_CENTER);
@@ -207,6 +253,45 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
   gtk_box_append(GTK_BOX(d->notice), d->external);
   gtk_widget_set_visible(d->notice, FALSE);
   gtk_overlay_add_overlay(GTK_OVERLAY(d->root), d->notice);
+
+  // The bar under the picture. Nothing in it takes the keyboard: arrows keep
+  // switching files and Space keeps playing, as on the photo page.
+  d->controls = Gx::hbox(8);
+  Gx::addClass(d->controls, "prism-video-controls");
+  gtk_widget_set_valign(d->controls, GTK_ALIGN_END);
+  gtk_widget_set_margin_start(d->controls, 18);
+  gtk_widget_set_margin_end(d->controls, 18);
+  gtk_widget_set_margin_bottom(d->controls, 14);
+  d->playButton = Ui::button("pause", {}, "Odtwarzaj / pauza • Spacja",
+                             [this] { togglePlay(); });
+  d->timeLabel = Ui::label({}, "prism-video-time");
+  d->slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 1, 1);
+  gtk_scale_set_draw_value(GTK_SCALE(d->slider), FALSE);
+  gtk_widget_set_hexpand(d->slider, TRUE);
+  gtk_widget_set_valign(d->slider, GTK_ALIGN_CENTER);
+  Ui::accessible(d->slider, "Pozycja w filmie");
+  Gx::connect(
+      d->slider, "change-value",
+      +[](GtkRange *, GtkScrollType, double value, gpointer data) -> gboolean {
+        auto *impl = static_cast<Impl *>(data);
+        impl->draggedAt = g_get_monotonic_time();
+        impl->player.seek(qint64(value * 1e6), false);
+        return FALSE;
+      },
+      d.get());
+  d->muteButton = Ui::button("volume", {}, "Wycisz / włącz dźwięk • M",
+                             [this] { toggleMute(); });
+  for (auto *widget : {d->playButton, d->slider, d->muteButton}) {
+    gtk_widget_set_focusable(widget, FALSE);
+    gtk_widget_set_focus_on_click(widget, FALSE);
+  }
+  gtk_box_append(GTK_BOX(d->controls), d->playButton);
+  gtk_box_append(GTK_BOX(d->controls), d->timeLabel);
+  gtk_box_append(GTK_BOX(d->controls), d->slider);
+  gtk_box_append(GTK_BOX(d->controls), d->muteButton);
+  gtk_widget_set_visible(d->controls, FALSE);
+  gtk_overlay_add_overlay(GTK_OVERLAY(d->root), d->controls);
+
   // A click on the picture takes the keyboard (arrows, Space) like a photo.
   auto *click = gtk_gesture_click_new();
   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click),
@@ -234,38 +319,30 @@ void VideoView::stop() {
   d->release();
   d->path.clear();
   d->error.clear();
-  d->showNotice({}, false);
+  if (d->root)
+    d->showNotice({}, false);
 }
 void VideoView::togglePlay() {
-  if (!d->stream)
+  if (!d->player.isOpen())
     return;
-  if (gtk_media_stream_get_playing(d->stream))
-    gtk_media_stream_pause(d->stream);
-  else {
-    if (gtk_media_stream_get_ended(d->stream))
-      gtk_media_stream_seek(d->stream, 0);
-    gtk_media_stream_play(d->stream);
-  }
+  if (d->player.playing())
+    d->player.pause();
+  else
+    d->player.play(); // from the start again after the end
+  d->showProgress();
 }
 void VideoView::seekBy(double seconds) {
-  if (!d->stream || !gtk_media_stream_is_seekable(d->stream))
+  if (!d->player.isOpen() || !d->player.seekable())
     return;
-  const gint64 duration = gtk_media_stream_get_duration(d->stream);
-  gint64 target = gtk_media_stream_get_timestamp(d->stream) +
-                  gint64(seconds * G_USEC_PER_SEC);
-  target = std::max<gint64>(0, target);
-  if (duration > 0)
-    target = std::min(target, duration);
-  gtk_media_stream_seek(d->stream, target);
+  d->player.seek(std::max<qint64>(0, d->player.positionUs()) +
+                 qint64(seconds * 1e6));
+  d->showProgress();
 }
 void VideoView::toggleMute() {
-  if (d->stream)
-    gtk_media_stream_set_muted(d->stream,
-                               !gtk_media_stream_get_muted(d->stream));
+  d->player.setMuted(!d->player.muted());
+  d->showProgress();
 }
 QString VideoView::path() const { return d->path; }
-bool VideoView::playing() const {
-  return d->stream && gtk_media_stream_get_playing(d->stream);
-}
-bool VideoView::loaded() const { return d->stream; }
+bool VideoView::playing() const { return d->player.playing(); }
+bool VideoView::loaded() const { return d->player.isOpen(); }
 QString VideoView::errorText() const { return d->error; }

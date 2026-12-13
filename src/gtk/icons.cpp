@@ -429,6 +429,24 @@ void draw(cairo_t *cr, const QString &name, double x, double y, double size,
       p.setBrush(accent);
     p.polygon({12, 2, 15, 8, 22, 9, 17, 14, 18, 21,
                12, 18, 6, 21, 7, 14, 2, 9, 9, 8});
+  } else if (name == "play") {
+    p.setBrush(ink);
+    p.polygon({8, 5, 19, 12, 8, 19});
+  } else if (name == "pause") {
+    p.setBrush(ink);
+    p.roundedRect(6.5, 5, 4, 14, 1);
+    p.roundedRect(13.5, 5, 4, 14, 1);
+  } else if (name == "volume" || name == "muted") {
+    p.setBrush(paper);
+    p.polygon({3, 9.5, 7, 9.5, 12, 5, 12, 19, 7, 14.5, 3, 14.5});
+    if (name == "volume") {
+      p.arc(10, 8, 6, 8, -60, 120);
+      p.arc(10, 4.5, 10, 15, -60, 120);
+    } else {
+      p.setPen(accent, 1.8);
+      p.line(15, 9, 21, 15);
+      p.line(21, 9, 15, 15);
+    }
   } else if (name == "trash") {
     p.line(4, 6, 20, 6);
     p.line(9, 3, 15, 3);
