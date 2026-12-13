@@ -8,6 +8,7 @@
 #include "thumbnail_disk.h"
 #include "video_source.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -98,6 +99,33 @@ QImage await(ThumbnailCache &cache, const QString &path, int ms,
     QThread::msleep(5);
   }
   return {};
+}
+// Asks until the cache has nothing left to do for it: the thumbnail, or null
+// once it failed (without waiting out `ms` as await() does).
+QImage finish(ThumbnailCache &cache, const QString &path, int ms) {
+  const QFileInfo info(path);
+  auto ask = [&] {
+    return cache.request(info.absoluteFilePath(), info.size(),
+                         info.lastModified().toMSecsSinceEpoch());
+  };
+  auto image = ask();
+  QElapsedTimer clock;
+  clock.start();
+  while (image.isNull() && cache.busy() && clock.elapsed() < ms) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    QThread::msleep(5);
+    image = ask();
+  }
+  return image;
+}
+VideoSource::Failure failureOf(const QString &path, int budgetMs = 8000) {
+  try {
+    VideoSource::thumbnail(path, 128, token(), budgetMs);
+  } catch (const VideoSource::Error &e) {
+    return e.kind;
+  } catch (const std::exception &) {
+  }
+  return VideoSource::Failure::Other;
 }
 } // namespace
 
@@ -339,6 +367,52 @@ int main(int argc, char **argv) {
           "corrupt video record refused, photo record intact");
   }
 
+  // --- remembered failures -----------------------------------------------
+  {
+    const QString cache = dir + "/failures";
+    const QByteArray tools = "ffmpeg 1", other = "ffmpeg 2";
+    const qint64 now = QDateTime::currentSecsSinceEpoch(), day = 24 * 3600;
+    check(!ThumbnailDisk::videoFailed(cache, "k", tools), "nothing remembered at first");
+    ThumbnailDisk::recordVideoFailure(cache, "k", tools, false);
+    check(ThumbnailDisk::videoFailed(cache, "k", tools), "a broken file is remembered");
+    check(!ThumbnailDisk::videoFailed(cache, "k", other), "other tools try it again");
+    check(!ThumbnailDisk::videoFailed(cache, "k2", tools), "only that file is remembered");
+    check(ThumbnailDisk::videoFailed(cache, "k", tools, now + 29 * day) &&
+              !ThumbnailDisk::videoFailed(cache, "k", tools, now + 31 * day),
+          "remembered for 30 days");
+    check(!ThumbnailDisk::videoFailed(cache, "k", tools, now - 2 * day),
+          "a record from the future is not trusted");
+    // A time limit counts from its second time: a busy disk or machine never
+    // marks a good file at once.
+    ThumbnailDisk::recordVideoFailure(cache, "slow", tools, true);
+    check(!ThumbnailDisk::videoFailed(cache, "slow", tools), "one time limit: tried again");
+    ThumbnailDisk::recordVideoFailure(cache, "slow", tools, true);
+    check(ThumbnailDisk::videoFailed(cache, "slow", tools), "two time limits: remembered");
+    ThumbnailDisk::forgetVideoFailure(cache, "slow");
+    check(!ThumbnailDisk::videoFailed(cache, "slow", tools), "a success forgets the failure");
+    ThumbnailDisk::recordVideoFailure(cache, "old", tools, true, now - 40 * day);
+    ThumbnailDisk::recordVideoFailure(cache, "old", tools, true);
+    check(!ThumbnailDisk::videoFailed(cache, "old", tools),
+          "an expired time limit does not count");
+    // A flipped byte fails the checksum; the file is tried again.
+    int flipped = 0;
+    for (const auto &entry : QDir(cache).entryInfoList({"*.kthumb"})) {
+      QFile file(entry.absoluteFilePath());
+      if (!file.open(QIODevice::ReadWrite))
+        continue;
+      auto bytes = file.readAll();
+      if (bytes.startsWith("KYTHF001") && bytes.size() == 84) {
+        bytes[17] = char(bytes[17] ^ 0x01);
+        file.seek(0);
+        file.write(bytes);
+        ++flipped;
+      }
+    }
+    check(flipped > 0 && !ThumbnailDisk::videoFailed(cache, "k", tools),
+          "corrupt failure record refused");
+    check(!ThumbnailDisk::videoFailed({}, "k", tools), "no disk cache: nothing remembered");
+  }
+
   // --- misbehaving tools --------------------------------------------------
   const QString bin = dir + "/bin";
   QDir().mkpath(bin);
@@ -398,6 +472,32 @@ int main(int argc, char **argv) {
     future.waitForFinished();
     check(clock.elapsed() < 600, QString("cancel: stopped in %1 ms")
                                      .arg(clock.elapsed()));
+    // One time limit for the whole file: a probe that answers and a frame
+    // that never comes (nor its retry) end together at the limit.
+    script(bin, "slowframe",
+           "case \"$*\" in *show_entries*) printf '{\"format\":{\"duration\":"
+           "\"10.0\",\"format_name\":\"mov\"},\"streams\":[{\"codec_name\":"
+           "\"h264\",\"width\":64,\"height\":48}]}' ;; *) exec sleep 30 ;; esac");
+    VideoSource::setTools(bin + "/slowframe", bin + "/slowframe");
+    clock.restart();
+    check(failureOf(clip, 1500) == VideoSource::Failure::Slow,
+          "time limit: a slow failure");
+    check(clock.elapsed() < 2500,
+          QString("one time limit per file: %1 ms").arg(clock.elapsed()));
+    VideoSource::setTools(bin + "/fail", bin + "/fail");
+    check(failureOf(clip) == VideoSource::Failure::Content,
+          "a tool's own error belongs to the file");
+    VideoSource::setTools({}, {});
+    check(failureOf(clip) == VideoSource::Failure::Other,
+          "a missing tool is never the file's fault");
+    VideoSource::setTools(ffmpeg, ffprobe);
+    {
+      QFile text(dir + "/refused-note.mp4");
+      check(text.open(QIODevice::WriteOnly) && text.write("just text\n") > 0,
+            "refused fixture");
+    }
+    check(failureOf(dir + "/refused-note.mp4") == VideoSource::Failure::Other,
+          "a refused file is cheap to check again: not remembered");
     QThread::msleep(50);
     check(liveChildren() == 0, "no tool process left behind");
   }
@@ -460,6 +560,56 @@ int main(int argc, char **argv) {
                 .arg(clock.elapsed()));
       QThread::msleep(50);
       check(liveChildren() == 0, "no tool left after closing the cache");
+    }
+    // A broken file costs its tools once: later sessions (new caches) and
+    // other windows read the remembered failure instead of starting them;
+    // other tools (an upgrade, new codec libraries) try it again.
+    if (!videos.isEmpty()) {
+      // Counted with directories: the tools may not write files.
+      const QString starts = dir + "/starts";
+      QDir().mkpath(starts);
+      const QString broken = dir + "/broken-once.mp4";
+      QFile::copy(videos.first(), broken);
+      const QString body = "mkdir '" + starts + "/'$$\nexit 3";
+      VideoSource::setTools(script(bin, "counted", body), script(bin, "counted", body));
+      auto started = [&] {
+        return int(QDir(starts).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size());
+      };
+      for (int session = 0; session < 3; ++session) {
+        ThumbnailCache cache;
+        cache.setActive(true);
+        check(finish(cache, broken, 5000).isNull() && !cache.busy(),
+              "broken video: no thumbnail");
+      }
+      check(started() == 1, QString("broken video: tools started %1 time(s) in "
+                                    "three sessions").arg(started()));
+      VideoSource::setTools(script(bin, "counted2", body), script(bin, "counted2", body));
+      {
+        ThumbnailCache cache;
+        cache.setActive(true);
+        finish(cache, broken, 5000);
+      }
+      check(started() == 2, "new tools try the broken video again");
+      // A cancelled job is never remembered.
+      VideoSource::setTools(bin + "/hang", bin + "/hang");
+      const QString cancelledFile = dir + "/cancelled.mp4";
+      QFile::copy(videos.first(), cancelledFile);
+      {
+        ThumbnailCache cache;
+        cache.setActive(true);
+        const QFileInfo info(cancelledFile);
+        cache.request(info.absoluteFilePath(), info.size(),
+                      info.lastModified().toMSecsSinceEpoch());
+        QCoreApplication::processEvents();
+        QThread::msleep(200);
+      }
+      VideoSource::setTools(ffmpeg, ffprobe);
+      {
+        ThumbnailCache cache;
+        cache.setActive(true);
+        check(!await(cache, cancelledFile, 15000).isNull(),
+              "a cancelled video is tried again later");
+      }
     }
     // Without ffmpeg nothing is queued for videos.
     VideoSource::setTools({}, {});

@@ -99,7 +99,8 @@ bool wanted(const char *part) {
 }
 // The longest one video may take: probe (5 s) + frame (8 s) + the retry of
 // the frame at the start (8 s), plus up to 2 s for each stopped tool.
-constexpr qint64 perFileBoundMs = 5000 + 8000 + 8000 + 3 * 2000;
+// One time limit per file (8 s for probe, frame and retry) plus killing.
+constexpr qint64 perFileBoundMs = 8000 + 3 * 2000;
 constexpr qint64 probeLimitMs = 5000;
 
 // Aborts the run when a phase does not finish in time: a hang is a failure,

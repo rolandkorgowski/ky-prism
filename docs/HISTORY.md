@@ -87,11 +87,15 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
     jako błędny, a filmy za nim nie dostawały miniatur. Teraz zadanie filmu
     trwa do końca (jeden wątek, niski priorytet, własny limit czasu): plik
     startuje raz, film za nim przychodzi po 5,1 s.
-- Zostaje na później: plik zepsuty tak, że ffprobe czeka do limitu (5 s),
-  kosztuje to w każdej sesji i w każdym oknie, bo pamięć błędów jest tylko w
-  RAM. Propozycja: trwały zapis porażek (ścieżka, rozmiar, data, wersja
-  ffmpeg, ważność ok. 30 dni) i jeden limit ok. 8 s na cały plik zamiast
-  5 + 8 + 8 s.
+- Zepsute filmy są zapamiętywane na dysku (`video-failure/` w pamięci
+  miniatur, rekord 84 bajty z sumą SHA-256, ważny 30 dni). Plik, którego
+  ffmpeg nie umie odczytać, jest pomijany od razu; plik, który przekroczył
+  limit czasu, dopiero po drugiej takiej porażce. Rekord jest związany z
+  wersją narzędzi (ścieżka, rozmiar i data ffmpeg/ffprobe oraz pamięci
+  podręcznej bibliotek), więc aktualizacja ffmpeg daje plikom nową szansę;
+  udana miniatura kasuje rekord, a przerwane zadanie niczego nie zapisuje.
+- Jeden limit 8 s na cały plik (ffprobe najwyżej 5 s z tej puli, potem
+  klatka i ewentualna druga próba z tego, co zostało) zamiast 5 + 8 + 8 s.
 - Przełącznik „Podgląd filmów” w okienku Wygląd (`Ctrl+Alt+O`), domyślnie
   włączony, zapisywany w `appearance.json` (klucz `video_preview`, objęty
   kopią ustawień `prismctl.py`). Wyłączony: biblioteka i strzałki pomijają

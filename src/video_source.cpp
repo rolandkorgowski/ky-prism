@@ -1,5 +1,6 @@
 // Video thumbnails and probing through sandboxed ffmpeg/ffprobe processes.
 #include "video_source.h"
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFile>
@@ -52,7 +53,10 @@ void ensureTools() {
   }
 }
 
-[[noreturn]] void fail(const char *text) { throw std::runtime_error(text); }
+[[noreturn]] void fail(const char *text,
+                       VideoSource::Failure why = VideoSource::Failure::Other) {
+  throw VideoSource::Error(text, why);
+}
 void checkCancelled(const VideoSource::Token &cancel) {
   if (cancel && cancel->load())
     fail("Anulowano");
@@ -131,7 +135,7 @@ QByteArray runTool(const QString &program, const QStringList &arguments,
     }
     if (clock.elapsed() > timeoutMs) {
       stop();
-      fail("Odczyt filmu trwał za długo.");
+      fail("Odczyt filmu trwał za długo.", VideoSource::Failure::Slow);
     }
     // Wakes on data or on the child's exit; a closed stdout of a child that
     // still runs returns at once, so wait for its exit then (no busy loop).
@@ -140,16 +144,21 @@ QByteArray runTool(const QString &program, const QStringList &arguments,
     output += process.read(cap + 1 - output.size());
     if (output.size() > cap) {
       stop();
-      fail("Program ffmpeg zwrócił za dużo danych.");
+      fail("Program ffmpeg zwrócił za dużo danych.",
+           VideoSource::Failure::Content);
     }
     if (process.state() == QProcess::NotRunning)
       break;
   }
   output += process.read(cap + 1 - output.size());
   if (output.size() > cap)
-    fail("Program ffmpeg zwrócił za dużo danych.");
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    fail("Nie udało się odczytać filmu.");
+    fail("Program ffmpeg zwrócił za dużo danych.", VideoSource::Failure::Content);
+  // Killed (its CPU or memory limit, or by the system): counted as slow, so
+  // only a repeat is remembered. A tool's own error belongs to the file.
+  if (process.exitStatus() != QProcess::NormalExit)
+    fail("Nie udało się odczytać filmu.", VideoSource::Failure::Slow);
+  if (process.exitCode() != 0)
+    fail("Nie udało się odczytać filmu.", VideoSource::Failure::Content);
   return output;
 }
 
@@ -279,7 +288,7 @@ Info probe(const QString &path, const Token &cancel, int timeoutMs) {
   QJsonParseError error{};
   const auto document = QJsonDocument::fromJson(output, &error);
   if (error.error != QJsonParseError::NoError || !document.isObject())
-    fail("Nie udało się odczytać filmu.");
+    fail("Nie udało się odczytać filmu.", Failure::Content);
   Info info;
   const auto format = document.object().value("format").toObject();
   info.container = format.value("format_name").toString().left(64);
@@ -333,25 +342,56 @@ QImage frame(const QString &path, const Info &info, int edge, qint64 atMs,
   return readPpm(output, edge);
 }
 
-Thumbnail thumbnail(const QString &path, int edge, const Token &cancel) {
+QByteArray toolIdentity() {
+  QByteArray identity;
+  auto add = [&identity](const QString &path) {
+    const QFileInfo info(path);
+    identity += path.toUtf8() + '\n' + QByteArray::number(info.size()) + '\n' +
+                QByteArray::number(info.lastModified().toMSecsSinceEpoch()) +
+                '\n';
+  };
+  add(ffmpeg());
+  add(ffprobe());
+  // Linux, FreeBSD, OpenBSD: rewritten whenever libraries are installed.
+  for (const char *index : {"/etc/ld.so.cache", "/var/run/ld-elf.so.hints",
+                            "/var/run/ld.so.hints"})
+    if (QFileInfo::exists(QString::fromLatin1(index))) {
+      add(QString::fromLatin1(index));
+      break;
+    }
+  return identity;
+}
+
+Thumbnail thumbnail(const QString &path, int edge, const Token &cancel,
+                    int budgetMs) {
   const auto problem = checkFile(path);
   if (!problem.isEmpty())
-    throw std::runtime_error(problem.toStdString());
+    throw Error(problem.toStdString(), Failure::Other);
+  // One time limit for the whole file: a broken file costs at most this,
+  // not a probe limit plus a frame limit plus a retry.
+  QElapsedTimer clock;
+  clock.start();
+  auto left = [&] {
+    const qint64 rest = budgetMs - clock.elapsed();
+    if (rest < 50)
+      fail("Odczyt filmu trwał za długo.", Failure::Slow);
+    return int(rest);
+  };
   Thumbnail result;
-  const auto info = probe(path, cancel);
+  const auto info = probe(path, cancel, std::min(5000, left()));
   result.durationMs = info.durationMs;
   if (info.width <= 0 || info.height <= 0)
-    fail("Plik nie zawiera obrazu wideo.");
+    fail("Plik nie zawiera obrazu wideo.", Failure::Content);
   const qint64 at = seekPoint(info.durationMs);
-  result.image = frame(path, info, edge, at, cancel);
+  result.image = frame(path, info, edge, at, cancel, left());
   // Few keyframes (one at the start, as in short clips): no keyframe after
   // the seek point, so take the first one.
   if (result.image.isNull() && at > 0) {
     checkCancelled(cancel);
-    result.image = frame(path, info, edge, 0, cancel);
+    result.image = frame(path, info, edge, 0, cancel, left());
   }
   if (result.image.isNull())
-    fail("Nie udało się odczytać klatki filmu.");
+    fail("Nie udało się odczytać klatki filmu.", Failure::Content);
   return result;
 }
 

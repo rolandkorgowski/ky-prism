@@ -485,13 +485,26 @@ void ThumbnailCache::start(const Job &job) {
         if (!result.image.isNull())
           result.diskHit = true;
         else {
+          // A file these tools already failed on is not tried again: no
+          // second time limit in a later session or another window.
+          const auto tools = VideoSource::toolIdentity();
+          if (ThumbnailDisk::videoFailed(disk, job.key, tools))
+            throw std::runtime_error("remembered failure");
           result.decoded = true;
-          auto thumb = VideoSource::thumbnail(job.path, job.edge, token);
-          cancelled(token);
-          result.image = std::move(thumb.image);
-          result.durationMs = thumb.durationMs;
+          try {
+            auto thumb = VideoSource::thumbnail(job.path, job.edge, token);
+            cancelled(token);
+            result.image = std::move(thumb.image);
+            result.durationMs = thumb.durationMs;
+          } catch (const VideoSource::Error &e) {
+            if (!token->load() && e.kind != VideoSource::Failure::Other)
+              ThumbnailDisk::recordVideoFailure(
+                  disk, job.key, tools, e.kind == VideoSource::Failure::Slow);
+            throw;
+          }
           ThumbnailDisk::writeVideo(disk, job.key, result.image,
                                     result.durationMs);
+          ThumbnailDisk::forgetVideoFailure(disk, job.key);
         }
       } catch (const std::exception &e) {
         result.image = {};
