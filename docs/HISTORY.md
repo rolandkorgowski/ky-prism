@@ -46,7 +46,25 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   - przewinięcie w pauzie, koniec filmu i ponowne odtworzenie, zepsuty plik;
   - cykle: brak pozostałych potoków, wątków i deskryptorów oraz zero wątków
     `gstglcontext`.
-  Pierwsza klatka przychodzi po ok. 210 ms z NVDEC i 105 ms bez niego.
+  - film HDR (HLG w MP4, jak z telefonu): tekstura dostaje opis HLG z
+    pliku, a GTK sam dopasowuje go do ekranu; czerwień zostaje czerwienią.
+    W MKV GStreamer 1.28 gubi po drodze do NVDEC funkcję przejścia HLG
+    (dekodery programowe czytają ją ze strumienia), więc taki film jest
+    pokazany jak SDR;
+  - film, którego obrazu nie ma czym zdekodować: błąd z nazwą kodeka
+    („Brak dekodera obrazu: VP9”) zamiast samego dźwięku przy czarnej
+    stronie;
+  - brak dekodera H.264 w systemie (kodeki są opcjonalne) daje pominięcie
+    testu, nie przerwaną instalację; HEVC i VP9 są sprawdzane tylko, gdy
+    jest dla nich dekoder.
+  Pierwsza klatka przychodzi po ok. 105–210 ms.
+- Pomiar (RTX 4070, `PRISM_VIDEO_BENCH=plik build/prism-video-player-test`):
+  - 1080p30 H.264: 30 kl./s, procesor 9%;
+  - 4K60 HEVC 10-bit: 60 kl./s, dekoder NVIDIA 15%, procesor 106%;
+  - to samo z obrotem 90°: 60 kl./s, procesor 147%.
+  Dekoduje NVDEC, a YUV→RGB i skalowanie do okna robi GTK na GPU. Na
+  procesorze zostają trzy kroki: zamiana 10-bit na 8-bit, obrót filmów z
+  telefonu i kopia klatki.
 - Zależności: zamiast modułu multimediów GTK potrzebne są pliki nagłówkowe
   GStreamera (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`;
   `gstreamer1-devel`, `gstreamer1-plugins-base-devel`; na Arch i BSD są w

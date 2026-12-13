@@ -321,6 +321,7 @@ struct VideoPlayer::Impl {
        mute = false;
   qint64 duration = -1, lastFrameUs = -1;
   gint64 openedAt = 0;
+  QString missingVideoDecoder; // GStreamer's name for the codec, if any
 
   explicit Impl(VideoPlayer *owner) : q(owner) {}
   void show(const Picture &p) {
@@ -369,9 +370,38 @@ struct VideoPlayer::Impl {
       if (q->ended)
         q->ended();
       break;
+    case GST_MESSAGE_ELEMENT: {
+      // playbin skips a stream it has no decoder for and plays the rest:
+      // remember a missing video decoder, so sound alone is not taken for a
+      // working video.
+      const GstStructure *st = gst_message_get_structure(message);
+      const GstCaps *caps = nullptr;
+      if (st && gst_structure_has_name(st, "missing-plugin") &&
+          !g_strcmp0(gst_structure_get_string(st, "type"), "decoder") &&
+          gst_structure_get(st, "detail", GST_TYPE_CAPS, &caps, nullptr) && caps) {
+        const GstStructure *media =
+            gst_caps_get_size(caps) ? gst_caps_get_structure(caps, 0) : nullptr;
+        if (media && g_str_has_prefix(gst_structure_get_name(media), "video/") &&
+            missingVideoDecoder.isEmpty()) {
+          const gchar *name = gst_structure_get_string(st, "name");
+          missingVideoDecoder = QString::fromUtf8(name ? name : gst_structure_get_name(media));
+        }
+        gst_caps_unref(const_cast<GstCaps *>(caps));
+      }
+      break;
+    }
     case GST_MESSAGE_ASYNC_DONE:
       if (GST_MESSAGE_SRC(message) == GST_OBJECT(own) && !prepared) {
         prepared = true;
+        gint videos = 0;
+        g_object_get(own, "n-video", &videos, nullptr);
+        if (videos == 0) {
+          if (q->failed)
+            q->failed(missingVideoDecoder.isEmpty()
+                          ? QStringLiteral("Ten plik nie ma ścieżki obrazu.")
+                          : QStringLiteral("Brak dekodera obrazu: %1").arg(missingVideoDecoder));
+          break;
+        }
         queryDuration();
         querySeekable();
         if (q->prepared)
@@ -556,6 +586,7 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   d->bus = gst_element_get_bus(pipe);
   d->slot = std::move(slot);
   d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
+  d->missingVideoDecoder.clear();
   d->duration = d->lastFrameUs = -1;
   d->openedAt = g_get_monotonic_time();
   d->tick = g_timeout_add(
@@ -588,6 +619,7 @@ void VideoPlayer::close() {
   d->bus = nullptr;
   reaper().push(std::exchange(d->pipe, nullptr));
   d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
+  d->missingVideoDecoder.clear();
   d->duration = d->lastFrameUs = -1;
 }
 

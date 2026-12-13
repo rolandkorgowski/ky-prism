@@ -651,6 +651,8 @@
   "Film": "Video",
   "Nie można odtworzyć filmu: %1": "Cannot play the video: %1",
   "Otwórz w innym programie": "Open in another application",
+  "Ten plik nie ma ścieżki obrazu.": "This file has no picture track.",
+  "Brak dekodera obrazu: %1": "No decoder for the picture: %1",
   "Wczytywanie filmu…": "Loading the video…",
   "Ta wersja ky-prism nie ma odtwarzacza filmów: zbudowano ją bez GStreamera.": "This build of ky-prism has no video player: it was built without GStreamer.",
   "Nie można uruchomić GStreamera: %1": "Cannot start GStreamer: %1",

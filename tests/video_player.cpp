@@ -22,8 +22,29 @@
 #include <map>
 #include <random>
 #include <vector>
+#ifdef PRISM_HAVE_GSTREAMER
+#include <gst/gst.h>
+#endif
 
 namespace {
+// Whether GStreamer has a decoder it would pick for `caps` (codecs are
+// optional packages: a missing one is a skip, never a failed installation).
+bool decodes(const char *caps) {
+#ifdef PRISM_HAVE_GSTREAMER
+  GList *all = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_DECODER,
+                                                     GST_RANK_MARGINAL);
+  GstCaps *wanted = gst_caps_from_string(caps);
+  GList *usable = gst_element_factory_list_filter(all, wanted, GST_PAD_SINK, FALSE);
+  const bool found = usable != nullptr;
+  gst_plugin_feature_list_free(usable);
+  gst_plugin_feature_list_free(all);
+  gst_caps_unref(wanted);
+  return found;
+#else
+  (void)caps;
+  return false;
+#endif
+}
 int failures = 0;
 void check(bool ok, const QString &what) {
   if (!ok) {
@@ -197,6 +218,33 @@ int main() {
     std::printf("SKIP: %s\n", VideoPlayer::unavailableReason().toUtf8().constData());
     return 77;
   }
+  if (qEnvironmentVariableIsSet("PRISM_VIDEO_BENCH")) {
+    // By hand: PRISM_VIDEO_BENCH=film.mp4 prints the frames delivered per second.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.open(qEnvironmentVariable("PRISM_VIDEO_BENCH"), options);
+    player.play();
+    if (!pump(15000, [&] { return watch.frames > 0 || !watch.error.isEmpty(); }) ||
+        !watch.error.isEmpty()) {
+      std::printf("bench: no frame (%s)\n", watch.error.toUtf8().constData());
+      return 1;
+    }
+    pump(1000);
+    const int startFrames = watch.frames;
+    const qint64 startPos = watch.position;
+    pump(5000);
+    std::printf("bench: %d×%d, %.1f frames/s shown, %.2f s of video in 5 s\n",
+                gdk_texture_get_width(watch.last), gdk_texture_get_height(watch.last),
+                (watch.frames - startFrames) / 5.0, (watch.position - startPos) / 1e6);
+    return 0;
+  }
+  if (!decodes("video/x-h264, stream-format=byte-stream, alignment=au") &&
+      !decodes("video/x-h264, stream-format=avc, alignment=au")) {
+    std::puts("SKIP: GStreamer has no H.264 decoder (gstreamer1.0-libav)");
+    return 77;
+  }
   QTemporaryDir dir;
   const QString quad = dir.filePath("quad.mp4"), moving = dir.filePath("moving.mp4"),
                 rotated = dir.filePath("rotated.mp4"), hevc = dir.filePath("hevc10.mkv"),
@@ -221,11 +269,11 @@ int main() {
     std::puts("SKIP: ffmpeg cannot write H.264 fixtures");
     return 77;
   }
-  const bool haveHevc = encode(quadSource + QStringList{"-c:v", "libx265", "-pix_fmt",
+  const bool haveHevc = decodes("video/x-h265") && encode(quadSource + QStringList{"-c:v", "libx265", "-pix_fmt",
                                                         "yuv420p10le", "-x265-params",
                                                         "log-level=error", "-c:a",
                                                         "aac", hevc});
-  const bool haveVp9 = encode(quadSource + QStringList{"-c:v", "libvpx-vp9", "-b:v",
+  const bool haveVp9 = decodes("video/x-vp9, codec-alpha=(boolean)false") && encode(quadSource + QStringList{"-c:v", "libvpx-vp9", "-b:v",
                                                        "300k", "-c:a", "libopus", vp9});
   {
     QFile file(broken);
@@ -242,6 +290,77 @@ int main() {
     colours(hevc, "HEVC 10-bit", false);
   if (haveVp9)
     colours(vp9, "VP9", false);
+  // MP4 as phones write it (GStreamer 1.28 loses the HLG transfer of an MKV
+  // on the way to NVDEC; software decoders read it from the stream).
+  const QString hlg = dir.filePath("hlg.mp4");
+  if (haveHevc &&
+      encode(quadSource + QStringList{"-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+                                      "-color_primaries", "bt2020", "-color_trc",
+                                      "arib-std-b67", "-colorspace", "bt2020nc",
+                                      "-x265-params",
+                                      "log-level=error:colorprim=bt2020:"
+                                      "transfer=arib-std-b67:colormatrix=bt2020nc",
+                                      "-c:a", "aac", hlg})) {
+    // HDR (HLG, as phones record): GTK gets the file's colour description
+    // and maps it to the screen itself; red stays red.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.open(hlg, options);
+    player.play();
+    check(pump(15000, [&] { return watch.last || !watch.error.isEmpty(); }) &&
+              watch.error.isEmpty(),
+          "HLG: plays (" + watch.error + ")");
+    if (watch.last) {
+#if GTK_CHECK_VERSION(4, 16, 0)
+      GdkCicpParams *cicp =
+          gdk_color_state_create_cicp_params(gdk_texture_get_color_state(watch.last));
+      check(cicp && gdk_cicp_params_get_transfer_function(cicp) == 18,
+            QString("HLG: texture keeps the HLG transfer (got %1)")
+                .arg(cicp ? int(gdk_cicp_params_get_transfer_function(cicp)) : -1));
+      g_clear_object(&cicp);
+#endif
+      const int w = gdk_texture_get_width(watch.last), h = gdk_texture_get_height(watch.last);
+      const auto got = rgb(watch.last);
+      const size_t at = (size_t(h / 4) * w + w / 4) * 3; // the red quadrant
+      check(got[at] > got[at + 1] + 80 && got[at] > got[at + 2] + 80,
+            QString("HLG: red quadrant shown as %1,%2,%3")
+                .arg(got[at]).arg(got[at + 1]).arg(got[at + 2]));
+    }
+  }
+#ifdef PRISM_HAVE_GSTREAMER
+  if (haveVp9) {
+    // No decoder for the picture (sound alone would play): an error that
+    // names the codec, not a silent black page.
+    GList *all = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_DECODER,
+                                                       GST_RANK_NONE);
+    GstCaps *caps = gst_caps_from_string("video/x-vp9");
+    GList *vp9Decoders = gst_element_factory_list_filter(all, caps, GST_PAD_SINK, FALSE);
+    std::vector<std::pair<GstPluginFeature *, guint>> ranks;
+    for (GList *l = vp9Decoders; l; l = l->next) {
+      auto *feature = GST_PLUGIN_FEATURE(l->data);
+      ranks.emplace_back(feature, gst_plugin_feature_get_rank(feature));
+      gst_plugin_feature_set_rank(feature, GST_RANK_NONE);
+    }
+    {
+      VideoPlayer player;
+      Watch watch(player);
+      VideoPlayer::Options options;
+      options.silentAudio = true;
+      player.open(vp9, options);
+      player.play();
+      check(pump(15000, [&] { return !watch.error.isEmpty(); }) &&
+                watch.error.contains("VP9") && watch.frames == 0,
+            "VP9 without a decoder: error naming the codec, got \"" + watch.error + "\"");
+    }
+    for (const auto &[feature, rank] : ranks)
+      gst_plugin_feature_set_rank(feature, rank);
+    gst_plugin_feature_list_free(vp9Decoders);
+    gst_plugin_feature_list_free(all);
+    gst_caps_unref(caps);
+  }
+#endif
 
   { // Seek while paused: the frame at the new time is shown.
     VideoPlayer player;

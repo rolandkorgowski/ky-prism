@@ -657,6 +657,8 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Film"),QString::fromUtf8("Video")},
     {QString::fromUtf8("Nie można odtworzyć filmu: %1"),QString::fromUtf8("Cannot play the video: %1")},
     {QString::fromUtf8("Otwórz w innym programie"),QString::fromUtf8("Open in another application")},
+    {QString::fromUtf8("Ten plik nie ma ścieżki obrazu."),QString::fromUtf8("This file has no picture track.")},
+    {QString::fromUtf8("Brak dekodera obrazu: %1"),QString::fromUtf8("No decoder for the picture: %1")},
     {QString::fromUtf8("Wczytywanie filmu…"),QString::fromUtf8("Loading the video…")},
     {QString::fromUtf8("Ta wersja ky-prism nie ma odtwarzacza filmów: zbudowano ją bez GStreamera."),QString::fromUtf8("This build of ky-prism has no video player: it was built without GStreamer.")},
     {QString::fromUtf8("Nie można uruchomić GStreamera: %1"),QString::fromUtf8("Cannot start GStreamer: %1")},
