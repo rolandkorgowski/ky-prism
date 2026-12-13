@@ -19,14 +19,17 @@ inline bool supportedLoader(const char *loader) {
           heifLoader(loader));
 }
 // Why a photo cannot be decoded. HEIC/AVIF and WebP are optional in libvips,
-// so a file of that kind with no loader names the missing library.
+// so a file of that kind names the library when this libvips lacks it.
 inline QString unsupportedFormat(const QString &suffix, const char *loader) {
   const QString ext = suffix.toLower();
-  if (!loader && (ext == "heic" || ext == "heif" || ext == "hif" ||
-                  ext == "avif"))
+  auto lacks = [loader](const char *operation) {
+    return !loader && !vips_type_find("VipsOperation", operation);
+  };
+  if (lacks("heifload") &&
+      (ext == "heic" || ext == "heif" || ext == "hif" || ext == "avif"))
     return "Biblioteka libvips w tym systemie nie obsługuje HEIC ani AVIF "
            "(brak libheif).";
-  if (!loader && ext == "webp")
+  if (lacks("webpload") && ext == "webp")
     return "Biblioteka libvips w tym systemie nie obsługuje WebP (brak "
            "libwebp).";
   return "Obsługiwane: JPEG, TIFF, PNG, WebP, HEIC, AVIF i RAW z LibRaw.";

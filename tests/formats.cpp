@@ -3,6 +3,7 @@
 // Fixtures are written at run time; a format whose encoder this libvips or
 // libheif lacks is reported as skipped.
 #include "document.h"
+#include "exif_orientation.h"
 #include "raster_source.h"
 #include "thumbnail_cache.h"
 #include <QCoreApplication>
@@ -109,6 +110,25 @@ void transparent(const QString &name, const QString &path) {
     check(false, name + ": open: " + QString::fromUtf8(e.what()));
   }
 }
+// Runs `upright` when the fixture really carries the turn; a libvips without
+// libexif (OpenBSD) or a libheif that does not store it is noted as skipped.
+void turned(const QString &name, const QString &path, bool heif,
+            QStringList &skipped) {
+  try {
+    const auto loaded = VImage::new_from_file(path.toUtf8().constData());
+    // HEIF: libheif turns the pixels and libvips drops the orientation.
+    const bool carried =
+        heif ? loaded.width() == 32 && loaded.height() == 64 &&
+                   !loaded.get_typeof(VIPS_META_ORIENTATION)
+             : loaded.width() == 64 && exifOrientation(loaded) == 6;
+    if (carried)
+      upright(name, path);
+    else
+      skipped << name + " (plik bez zapisanego obrotu)";
+  } catch (const vips::VError &e) {
+    check(false, name + ": fixture: " + QString::fromUtf8(e.what()));
+  }
+}
 // The decoder message when libheif has no codec (child process, see main).
 int decoderMissing(const QString &path) {
   auto token = std::make_shared<std::atomic_bool>(false);
@@ -160,25 +180,38 @@ int main(int argc, char **argv) {
   check(heifLoader("VipsForeignLoadHeifSource") &&
             !heifLoader("VipsForeignLoadWebpSource"),
         "HEIF loader recognised");
-  check(unsupportedFormat("HEIC", nullptr).contains("libheif") &&
-            unsupportedFormat("avif", nullptr).contains("libheif") &&
-            unsupportedFormat("webp", nullptr).contains("libwebp") &&
+  // A missing library is named only when libvips really lacks it; otherwise
+  // the file itself is not a photo libvips recognises.
+  check(unsupportedFormat("HEIC", nullptr).contains("libheif") ==
+                !hasOperation("heifload") &&
+            unsupportedFormat("avif", nullptr).contains("libheif") ==
+                !hasOperation("heifload") &&
+            unsupportedFormat("webp", nullptr).contains("libwebp") ==
+                !hasOperation("webpload") &&
             unsupportedFormat("heic", "VipsForeignLoadSvgSource")
-                .startsWith("Obsługiwane:"),
+                .startsWith("Obsługiwane:") &&
+            unsupportedFormat("jpg", nullptr).startsWith("Obsługiwane:"),
         "unsupported format messages");
 
+  // Orientation 6 as libvips metadata and as a raw EXIF block, so the files
+  // carry it also where libvips has no libexif.
+  static const unsigned char exif[] = {
+      'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0,
+      0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0};
   auto rotated = landscape().copy();
+  vips_image_set_blob_copy(rotated.get_image(), VIPS_META_EXIF_NAME, exif,
+                           sizeof exif);
   rotated.set(VIPS_META_ORIENTATION, 6);
   // Reference: the same picture as JPEG turns the same way.
   const QString jpeg = dir + "/rotated.jpg";
   check(save(rotated, jpeg, VImage::option()->set("Q", 95)), "JPEG saved");
-  upright("JPEG", jpeg);
+  turned("JPEG", jpeg, false, skipped);
 
   QString avif;
   if (hasOperation("webpsave")) {
     const QString webp = dir + "/rotated.WEBP";
     if (save(rotated, webp, VImage::option()->set("Q", 95))) {
-      upright("WebP", webp);
+      turned("WebP", webp, false, skipped);
       const QString alpha = dir + "/alpha.webp";
       auto rgba = landscape().bandjoin(
           VImage::black(32, 32).join(VImage::black(32, 32) + 255,
@@ -197,13 +230,8 @@ int main(int argc, char **argv) {
     if (save(rotated, avif,
              VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_AV1)
                  ->set("Q", 90))) {
-      upright("AVIF", avif);
       // Upright pixels with a stale EXIF orientation, as an iPhone HEIC has.
-      {
-        auto loaded = VImage::new_from_file(avif.toUtf8().constData());
-        check(loaded.width() == 32 && !loaded.get_typeof(VIPS_META_ORIENTATION),
-              "libheif turned the pixels itself");
-      }
+      turned("AVIF", avif, true, skipped);
       const QString alpha = dir + "/alpha.avif";
       auto rgba = landscape().bandjoin(
           VImage::black(32, 32).join(VImage::black(32, 32) + 255,
@@ -249,7 +277,7 @@ int main(int argc, char **argv) {
     if (save(rotated, heic,
              VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_HEVC)
                  ->set("Q", 90)))
-      upright("HEIC", heic);
+      turned("HEIC", heic, true, skipped);
     else
       skipped << "HEIC (brak kodera HEVC, np. x265)";
   } else
