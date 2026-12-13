@@ -166,8 +166,8 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   (720×576, 25i) jest odtwarzany bez grzebienia: wskaźnik 2,2 na obu
   drogach, bez poprawki na CUDA 6,2. Test `video` sprawdza, że `probe`
   rozpoznaje przeplot w MPEG-2. Po zmianie: 8 serii po 200 cykli z
-  losowymi polami bez zawieszenia, wątki i deskryptory bez przyrostu,
-  pamięć karty procesu testu 134–210 MiB.
+  losowymi polami bez zawieszenia, wątki i deskryptory bez przyrostu;
+  pamięć karty procesu testu przez 400 cykli 10–210 MiB, bez przyrostu.
 - Zależności: zamiast modułu multimediów GTK potrzebne są pliki nagłówkowe
   GStreamera (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`;
   `gstreamer1-devel`, `gstreamer1-plugins-base-devel`; na Arch i BSD są w
