@@ -194,3 +194,6 @@ Po przyciskach chodzi się Tabem.
 
 0.16: „Kopiuj ścieżkę pliku” w menu zdjęcia (także klawisz Menu / Shift+F10)
 i w menu pliku w bibliotece: do schowka trafia sam tekst pełnej ścieżki.
+
+0.17: biblioteka i strzałki ← / → obejmują też WebP, HEIC/HEIF i AVIF;
+pionowe JPEG z iPhone'a otwierają się bez czarnego ekranu.

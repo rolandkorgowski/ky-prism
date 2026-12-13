@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.16 — WebP, HEIC (iPhone) i AVIF
+## 0.17.0 — WebP, HEIC (iPhone), AVIF i pionowe JPEG z iPhone'a
 
 - Czarny ekran przy pionowych JPEG z iPhone'a (np. 48 Mpx z iPhone'a 16 Pro,
   orientacja EXIF 6): podgląd JPEG czyta plik sekwencyjnie i z niewielkim
