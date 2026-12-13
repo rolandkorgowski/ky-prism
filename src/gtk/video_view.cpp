@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QtConcurrent>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 struct Preflight {
@@ -134,7 +135,10 @@ struct VideoView::Impl {
       return;
     }
     describe(result);
-    if (!player.open(path)) {
+    fitToScreen();
+    VideoPlayer::Options options;
+    options.interlaced = result.info.interlaced;
+    if (!player.open(path, options)) {
       error = VideoPlayer::available()
                   ? QString("Nie można otworzyć pliku.")
                   : VideoPlayer::unavailableReason();
@@ -187,9 +191,27 @@ struct VideoView::Impl {
     gtk_widget_set_visible(controls, player.isOpen());
     showProgress();
   }
+  // Frames no larger than the picture on screen (device pixels; fractional
+  // scaling counted): the player scales them down on the GPU.
+  void fitToScreen() {
+    if (!root)
+      return;
+    const int width = gtk_widget_get_width(picture),
+              height = gtk_widget_get_height(picture);
+    if (width <= 0 || height <= 0)
+      return; // not laid out (another page): keep the last size
+    double scale = gtk_widget_get_scale_factor(picture);
+#if GTK_CHECK_VERSION(4, 12, 0)
+    if (GtkNative *native = gtk_widget_get_native(picture))
+      if (GdkSurface *surface = gtk_native_get_surface(native))
+        scale = gdk_surface_get_scale(surface);
+#endif
+    player.setViewSize(int(std::ceil(width * scale)), int(std::ceil(height * scale)));
+  }
   void showProgress() {
     if (!root || !player.isOpen())
       return;
+    fitToScreen(); // every 100 ms while a video is open
     Icons::rename(Ui::buttonIcon(playButton),
                   player.playing() ? "pause" : "play");
     Icons::rename(Ui::buttonIcon(muteButton),

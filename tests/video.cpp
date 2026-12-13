@@ -208,6 +208,24 @@ int main(int argc, char **argv) {
                                            "mpeg", "-an", anamorphic}))
     skipped << "anamorphic.mpg";
 
+  // Fields (camcorders, TV): the player deinterlaces them (see
+  // VideoPlayer::Options::interlaced).
+  const QString fields = dir + "/fields.mpg";
+  if (encode(ffmpeg, source + QStringList{"-c:v", "mpeg2video", "-flags", "+ildct+ilme",
+                                          "-top", "1", "-f", "mpeg", "-an", fields}) &&
+      videos.contains(dir + "/clip.mp4")) {
+    try {
+      check(VideoSource::probe(fields, token()).interlaced,
+            "interlaced MPEG-2: probe reports fields");
+      check(!VideoSource::probe(dir + "/clip.mp4", token()).interlaced,
+            "progressive MP4: probe reports no fields");
+    } catch (const std::exception &e) {
+      check(false, QString("interlaced probe: ") + e.what());
+    }
+  } else {
+    skipped << "fields.mpg";
+  }
+
   // --- every container: checked, probed, thumbnailed ---------------------
   for (const auto &path : videos) {
     const auto name = QFileInfo(path).fileName();

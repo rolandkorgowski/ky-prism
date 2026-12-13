@@ -132,6 +132,23 @@ struct Watch {
   ~Watch() { g_clear_object(&last); }
 };
 
+// The size the player gives a `w`×`h` video in a `bw`×`bh` picture: fitted
+// keeping its proportions, never larger, and on the CUDA path scaled down at
+// most 2× (bilinear, see VideoSlot::updateLimit; GTK draws the rest).
+std::pair<int, int> fitted(int w, int h, int bw, int bh) {
+  if (bw <= 0 || bh <= 0)
+    return {w, h};
+  if (VideoPlayer::cudaConversion()) {
+    const int half = (std::max(w, h) + 1) / 2;
+    bw = std::max(bw, half);
+    bh = std::max(bh, half);
+  }
+  if (w <= bw && h <= bh)
+    return {w, h};
+  const double scale = std::min(double(bw) / w, double(bh) / h);
+  return {int(std::lround(w * scale)), int(std::lround(h * scale))};
+}
+
 std::vector<guchar> rgb(GdkTexture *texture) {
   const int w = gdk_texture_get_width(texture),
             h = gdk_texture_get_height(texture);
@@ -143,9 +160,27 @@ std::vector<guchar> rgb(GdkTexture *texture) {
   return data;
 }
 
+// How combed a frame looks: the mean vertical second difference of green in
+// its middle. The two fields of a moving picture woven into one frame give a
+// large value (about 6 for the fixture below), deinterlaced or progressive
+// frames a small one (below 2).
+double comb(GdkTexture *texture) {
+  const int w = gdk_texture_get_width(texture), h = gdk_texture_get_height(texture);
+  const auto px = rgb(texture);
+  auto green = [&](int x, int y) { return int(px[(size_t(y) * w + x) * 3 + 1]); };
+  double sum = 0;
+  int n = 0;
+  for (int y = h / 4; y < 3 * h / 4; y += 2)
+    for (int x = w / 4; x < 3 * w / 4; x += 4, ++n)
+      sum += std::abs(2 * green(x, y) - green(x, y - 1) - green(x, y + 1));
+  return n ? sum / n : 0;
+}
+
 // Plays `file` until the first frame and compares the centres of its four
-// quadrants with ffmpeg's own decode.
-void colours(const QString &file, const QString &label, bool forceRgb) {
+// quadrants with ffmpeg's own decode; with a `box`, the frame scaled down to
+// fit it.
+void colours(const QString &file, const QString &label, bool forceRgb,
+             int boxWidth = 0, int boxHeight = 0) {
   int w = 0, h = 0;
   const QByteArray expected = reference(file, w, h);
   if (expected.size() != qsizetype(w) * h * 3 || w <= 0) {
@@ -157,6 +192,7 @@ void colours(const QString &file, const QString &label, bool forceRgb) {
   VideoPlayer::Options options;
   options.rgb = forceRgb;
   options.silentAudio = true;
+  player.setViewSize(boxWidth, boxHeight);
   check(player.open(file, options), label + ": opens");
   player.play();
   if (!pump(15000, [&] { return watch.last || !watch.error.isEmpty(); })) {
@@ -174,28 +210,32 @@ void colours(const QString &file, const QString &label, bool forceRgb) {
           label + ": NVDEC frames stay on the GPU for the conversion (" +
               player.pipelineInfo() + ")");
   GdkTexture *t = watch.last;
-  check(gdk_texture_get_width(t) == w && gdk_texture_get_height(t) == h,
-        QString("%1: size %2×%3 as ffmpeg shows it, got %4×%5")
+  // The size expected: ffmpeg's, fitted into the box.
+  const auto [fw, fh] = fitted(w, h, boxWidth, boxHeight);
+  const int tw = gdk_texture_get_width(t), th = gdk_texture_get_height(t);
+  check(std::abs(tw - fw) <= 1 && std::abs(th - fh) <= 1,
+        QString("%1: size %2×%3 as ffmpeg shows it (fitted), got %4×%5")
             .arg(label)
-            .arg(w)
-            .arg(h)
-            .arg(gdk_texture_get_width(t))
-            .arg(gdk_texture_get_height(t)));
+            .arg(fw)
+            .arg(fh)
+            .arg(tw)
+            .arg(th));
 #if GTK_CHECK_VERSION(4, 20, 0)
   if (!forceRgb)
     check(gdk_texture_get_format(t) == GDK_MEMORY_G8_B8R8_420,
           label + ": NV12 texture (GTK converts on the GPU)");
 #endif
-  if (gdk_texture_get_width(t) != w || gdk_texture_get_height(t) != h)
+  if (std::abs(tw - fw) > 1 || std::abs(th - fh) > 1)
     return;
   const auto got = rgb(t);
   for (const auto &[fx, fy] : std::array<std::pair<double, double>, 4>{
            {{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}}) {
     const int x = int(fx * w), y = int(fy * h);
     const size_t at = (size_t(y) * w + x) * 3;
+    const size_t shown = (size_t(fy * th) * tw + size_t(fx * tw)) * 3;
     int worst = 0;
     for (int c = 0; c < 3; ++c)
-      worst = std::max(worst, std::abs(int(got[at + c]) -
+      worst = std::max(worst, std::abs(int(got[shown + c]) -
                                        int(guchar(expected[qsizetype(at) + c]))));
     check(worst <= 24, QString("%1: colour at (%2, %3) off by %4: got %5,%6,%7 "
                                "want %8,%9,%10")
@@ -203,9 +243,9 @@ void colours(const QString &file, const QString &label, bool forceRgb) {
                            .arg(x)
                            .arg(y)
                            .arg(worst)
-                           .arg(got[at])
-                           .arg(got[at + 1])
-                           .arg(got[at + 2])
+                           .arg(got[shown])
+                           .arg(got[shown + 1])
+                           .arg(got[shown + 2])
                            .arg(guchar(expected[qsizetype(at)]))
                            .arg(guchar(expected[qsizetype(at) + 1]))
                            .arg(guchar(expected[qsizetype(at) + 2])));
@@ -225,11 +265,14 @@ int main() {
     return 77;
   }
   if (qEnvironmentVariableIsSet("PRISM_VIDEO_BENCH")) {
-    // By hand: PRISM_VIDEO_BENCH=film.mp4 prints the frames delivered per second.
+    // By hand: PRISM_VIDEO_BENCH=film.mp4 prints the frames delivered per
+    // second; PRISM_VIDEO_BOX=1920x1080 limits them to that picture size.
     VideoPlayer player;
     Watch watch(player);
     VideoPlayer::Options options;
     options.silentAudio = true;
+    const QString box = qEnvironmentVariable("PRISM_VIDEO_BOX");
+    player.setViewSize(box.section('x', 0, 0).toInt(), box.section('x', 1, 1).toInt());
     player.open(qEnvironmentVariable("PRISM_VIDEO_BENCH"), options);
     player.play();
     if (!pump(15000, [&] { return watch.frames > 0 || !watch.error.isEmpty(); }) ||
@@ -297,6 +340,13 @@ int main() {
     colours(hevc, "HEVC 10-bit", false);
   if (haveVp9)
     colours(vp9, "VP9", false);
+  // Fitted to the picture on screen (2× and 1.6× smaller): same colours, same
+  // orientation, the proportions kept.
+  colours(quad, "H.264 fitted into 160×160", false, 160, 160);
+  colours(rotated, "H.264 rotated 90°, fitted into 200×200", false, 200, 200);
+  colours(rotated, "H.264 rotated 90°, fitted into 150×777", false, 150, 777);
+  if (haveHevc)
+    colours(hevc, "HEVC 10-bit fitted into 160×160", false, 160, 160);
   // MP4 as phones write it (GStreamer 1.28 loses the HLG transfer of an MKV
   // on the way to NVDEC; software decoders read it from the stream).
 #ifdef PRISM_HAVE_GSTREAMER
@@ -315,6 +365,8 @@ int main() {
       }
     }
     colours(vp9, "VP9 software decoder", false);
+    colours(rotated, "H.264 rotated 90°, software decoder, fitted into 150×777", false,
+            150, 777);
     for (const auto &[feature, rank] : ranks)
       gst_plugin_feature_set_rank(feature, rank);
     gst_plugin_feature_list_free(all);
@@ -418,6 +470,118 @@ int main() {
     check(pump(3000, [&] { return watch.position > 2300000; }),
           "moving: plays on after the seek");
   }
+  { // The picture's size changes: the frames follow it, never larger than
+    // the video itself, and a paused video shows its frame again, sharp, when
+    // the picture grows. Many quick changes never stop the video.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    auto size = [&] {
+      return watch.last ? QString("%1×%2")
+                              .arg(gdk_texture_get_width(watch.last))
+                              .arg(gdk_texture_get_height(watch.last))
+                        : QString("none");
+    };
+    auto fits = [&](int bw, int bh) {
+      const auto [w, h] = fitted(640, 360, bw, bh);
+      return watch.last && std::abs(gdk_texture_get_width(watch.last) - w) <= 1 &&
+             std::abs(gdk_texture_get_height(watch.last) - h) <= 1;
+    };
+    auto expect = [&](int bw, int bh) {
+      const auto [w, h] = fitted(640, 360, bw, bh);
+      return QString("%1×%2").arg(w).arg(h);
+    };
+    player.setViewSize(320, 320);
+    player.open(moving, options);
+    player.play();
+    check(pump(15000, [&] { return fits(320, 320); }),
+          "fit: 640×360 in 320×320 gives 320×180, got " + size());
+    player.setViewSize(400, 100);
+    check(pump(3000, [&] { return fits(400, 100); }),
+          "fit: then in 400×100 gives " + expect(400, 100) + ", got " + size());
+    player.setViewSize(5000, 5000);
+    check(pump(3000, [&] { return fits(5000, 5000); }),
+          "fit: never larger than the video (640×360), got " + size());
+    player.setViewSize(160, 160); // 4×: the CUDA path stops at 2× (320×180)
+    check(pump(3000, [&] { return fits(160, 160); }),
+          "fit: in 160×160 gives " + expect(160, 160) + ", got " + size());
+    const std::array<std::pair<int, int>, 6> boxes{
+        {{1280, 720}, {333, 777}, {0, 0}, {201, 113}, {640, 360}, {97, 61}}};
+    for (int i = 0; i < 24 && watch.error.isEmpty(); ++i) {
+      const auto [bw, bh] = boxes[size_t(i) % boxes.size()];
+      player.setViewSize(bw, bh);
+      pump(230 + (i % 3) * 40);
+      if (player.isEnded())
+        player.seek(0);
+    }
+    check(watch.error.isEmpty(), "fit: 24 quick size changes, no error (" + watch.error + ")");
+    player.setViewSize(320, 320);
+    check(pump(3000, [&] { return fits(320, 320); }),
+          "fit: smaller again, got " + size());
+    player.pause();
+    pump(300);
+    const qint64 at = watch.position;
+    player.setViewSize(0, 0);
+    check(pump(3000, [&] { return size() == "640×360"; }),
+          "fit: paused, the frame shown again at 640×360, got " + size());
+    check(!player.playing() && std::abs(watch.position - at) <= 50000,
+          QString("fit: still paused at the same frame (%1 → %2 µs)")
+              .arg(at)
+              .arg(watch.position));
+  }
+  { // At the end, a larger picture shows the last frame again, sharp; the
+    // video stays at its end and play() starts it from the beginning.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.setViewSize(80, 80);
+    player.open(shortClip, options);
+    player.play();
+    check(pump(10000, [&] { return watch.ended; }), "fit at the end: end reported");
+    const auto [sw, sh] = fitted(320, 240, 80, 80);
+    check(watch.last && gdk_texture_get_width(watch.last) == sw,
+          QString("fit at the end: %1 px wide before").arg(sw));
+    watch.ended = false;
+    player.setViewSize(0, 0);
+    check(pump(3000, [&] { return watch.last && gdk_texture_get_width(watch.last) == 320; }),
+          "fit at the end: the last frame shown again at 320×240");
+    pump(300);
+    check(player.isEnded() && !player.playing() && !watch.ended,
+          "fit at the end: still at the end, not played again");
+    watch.frames = 0;
+    player.play();
+    check(pump(5000, [&] { return watch.frames > 3 && !player.isEnded(); }),
+          "fit at the end: plays again from the beginning");
+  }
+  { // A file with fields (camcorders, TV) is deinterlaced on both paths: on
+    // the CUDA path NVDEC's frames go through system memory for it.
+    const QString fields = dir.filePath("interlaced.mp4");
+    if (encode({"-f", "lavfi", "-i", "testsrc2=s=720x576:r=50:d=2", "-vf",
+                "tinterlace=interleave_top,fieldorder=tff", "-flags", "+ildct+ilme",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", fields})) {
+      VideoPlayer player;
+      Watch watch(player);
+      VideoPlayer::Options options;
+      options.silentAudio = true;
+      options.interlaced = true; // as VideoSource::probe reports it
+      player.open(fields, options);
+      player.play();
+      check(pump(15000, [&] { return watch.frames >= 4 || !watch.error.isEmpty(); }) &&
+                watch.error.isEmpty(),
+            "interlaced: plays (" + watch.error + ")");
+      double worst = 0;
+      for (int i = 0; i < 6 && watch.last; ++i) {
+        worst = std::max(worst, comb(watch.last));
+        pump(70);
+      }
+      std::printf("interlaced: %s, comb %.1f\n", player.pipelineInfo().toUtf8().constData(),
+                  worst);
+      check(watch.last && worst < 3.0,
+            QString("interlaced: deinterlaced (comb %1, woven about 6)").arg(worst, 0, 'f', 1));
+    }
+  }
   { // The end is reported; play() starts again from the beginning.
     VideoPlayer player;
     Watch watch(player);
@@ -472,12 +636,25 @@ int main() {
   const int fdsBefore = descriptors();
   std::mt19937 random(7);
   std::uniform_int_distribution<int> dwell(0, 300);
+  // Picture sizes, changed at random too: frames renegotiate their size
+  // while files start and stop.
+  const std::array<std::pair<int, int>, 5> boxes{
+      {{0, 0}, {320, 180}, {1280, 720}, {200, 400}, {97, 61}}};
+  std::uniform_int_distribution<int> anyBox(0, int(boxes.size()) - 1);
   int shown = 0, longDwells = 0;
   for (int i = 0; i < cycles; ++i) {
     watch.frames = 0;
+    const auto [bw, bh] = boxes[size_t(anyBox(random))];
+    player.setViewSize(bw, bh);
     player.open(files[i % files.size()], options);
     player.play();
-    const int ms = dwell(random);
+    int ms = dwell(random);
+    if (i % 8 == 7) { // long enough for a new size to take effect
+      pump(100);
+      const auto [nw, nh] = boxes[size_t(anyBox(random))];
+      player.setViewSize(nw, nh);
+      ms = 500;
+    }
     pump(ms);
     if (ms >= 250) {
       ++longDwells;

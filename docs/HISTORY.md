@@ -86,9 +86,69 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   | 4K60 HEVC 10-bit, obrót 90° | 32% | 146% |
 
   Na procesorze zostają: kopia gotowej klatki i jej wysyłka przez GTK
-  (dla 4K ok. 9 ms na klatkę w głównym wątku). Zmniejszanie klatek do
-  rozmiaru okna jeszcze na karcie obniżyłoby oba koszty mniej więcej
-  czterokrotnie; to osobna zmiana.
+  (dla 4K ok. 9 ms na klatkę w głównym wątku); to zmniejsza następny punkt.
+- Klatki są zmniejszane do rozmiaru obrazu na ekranie, zanim opuszczą
+  kartę. W łańcuchu stoi `capsfilter` z zakresami `width=[2,W],
+  height=[2,H]` (W × H to rozmiar `GtkPicture` w pikselach urządzenia, ze
+  skalą ułamkową). Ustalanie formatu w GStreamerze samo wybiera największy
+  rozmiar o proporcjach filmu, uwzględnia obrót (pionowy 4K w polu
+  1280×720 daje 405×720) i nigdy nie powiększa: gdy film mieści się w
+  oknie, zostaje w swoim rozmiarze.
+  - Na drodze CUDA filtr stoi między `cudaconvertscale` a `cudadownload`,
+    w pamięci karty (`video/x-raw(memory:CUDAMemory)`). Za `cudadownload`,
+    który nie skaluje, klatka jeszcze w starym rozmiarze psuła ponowne
+    uzgadnianie formatu (`not-negotiated`) i film się zatrzymywał: w 2 z 2
+    przebiegów po 300 zmian co 0–150 ms (skrypt w Pythonie, 4K). W nowym
+    miejscu: 0 błędów w ok. 3500 zmianach, także z przewijaniem i pauzą.
+    Przy tempie odtwarzacza (zmiana najwyżej co 200 ms) stary układ nie
+    zawiódł w 400 zmianach, więc test w C++ tego nie odtwarza.
+  - `cudaconvertscale` próbkuje dwuliniowo (jedno pobranie z tekstury na
+    piksel, bez mipmap). Przy zmniejszeniu ponad 2× pomija piksele i
+    drobny wzór migocze. Pomiar na płytce strefowej 4K (błąd RMS względem
+    filtru pudełkowego): 2× 0,5, 3× 17,4, 4× 22,2, 6× 44,5. Dlatego CUDA
+    zmniejsza najwyżej 2×: limit nigdy nie schodzi poniżej połowy
+    dłuższego boku filmu (niezależnie od obrotu), a resztę skaluje GTK
+    przy rysowaniu, z mipmapami. Połowę dłuższego boku podaje zdarzenie
+    `caps` na wejściu łańcucha, zanim pierwsza klatka zostanie
+    przeskalowana.
+  - Bez CUDA zmniejsza `videoscale method=bilinear2` na końcu łańcucha.
+    Domyślna metoda (2 próbki) aliasuje gorzej niż CUDA (3× 31,4, 6×
+    55,1); `bilinear2` poszerza filtr (3× 11,9, 6× 14,4) za +0,3 s czasu
+    procesora na 12 s filmu 4K.
+  - Bez CUDA playbin dostaje flagę „native video” i nie dokłada własnych
+    `videoconvert ! videoscale`. Jego `videoscale` stał przed naszym
+    `videoflip` i ustalał rozmiar, zanim był znany obrót: pionowy film w
+    polu 150×777 wychodził 112×150 zamiast 150×200. Usuwanie przeplotu,
+    które playbin wtedy pomija, robi `deinterlace` na początku naszego
+    łańcucha (film bez przeplotu przechodzi przez niego bez zmian).
+  - Widok podaje rozmiar przy otwarciu i co 100 ms; nowy rozmiar wchodzi,
+    gdy utrzyma się 200 ms (przeciąganie krawędzi okna nie przestawia
+    potoku co krok). Film wstrzymany albo na końcu pokazuje po
+    powiększeniu okna tę samą klatkę jeszcze raz, ostro (dokładne
+    przewinięcie w miejscu; na końcu potok najpierw staje w pauzie, więc
+    nie dochodzi do końca drugi raz).
+  - Koszt wysyłki klatki NV12 przez GTK w głównym wątku (renderer GL bez
+    okna): 3840×2160 9,6 ms, 2560×1440 4,8 ms, 1920×1080 1,3 ms,
+    1280×720 0,8 ms.
+  - Odtwarzacz bez rysowania, 4K60 HEVC 10-bit przez CUDA, procesor:
+    pełny rozmiar 31%, w polu 2560×1440 19%, 1920×1080 15%, 1280×720 15%
+    (klatki 1920×1080: najwyżej 2×). Pionowy w każdym z tych pól
+    (1080×1920) 15%, bez zmniejszania 32%.
+  - Na procesorze (dekoder programowy, 12 s 4K): zmniejszanie na końcu
+    kosztuje ok. +2,5 s czasu procesora (32,6 zamiast 30,0 s), ale
+    oszczędza wysyłkę 4K w głównym wątku. Odrzucone: `videoconvertscale`
+    (zamiana i skalowanie naraz, 41,6 s) i skalowanie przed zamianą 10-bit
+    (44,1 s); oba też nie uzgadniają formatu z filmem obróconym.
+- Naprawione usuwanie przeplotu na kartach NVIDIA (błąd od zamiany przez
+  CUDA): `deinterlace` nie czyta pamięci karty i klatki NVDEC przechodziły
+  z „grzebieniem”. `ffprobe` w badaniu wstępnym odczytuje teraz
+  `field_order` (`VideoSource::Info::interlaced`). Dla filmu z przeplotem
+  łańcuch CUDA przyjmuje tylko pamięć systemową, więc NVDEC oddaje klatki
+  tam, playbin usuwa przeplot, a CUDA dalej zamienia, obraca i zmniejsza.
+  Sama bramka formatu nie wystarcza: NVDEC wybiera pamięć karty i nie
+  próbuje drugiej możliwości, a za `deinterlace` uzgadnianie się nie
+  udaje. Bez `ffprobe` (badanie wstępne się nie odbywa) film z przeplotem
+  na karcie NVIDIA zostaje z grzebieniem.
 - Test `video_player` wypisuje drogę klatek (np. `nvh265dec →
   video/x-raw(memory:CUDAMemory), P010_10LE`) i sprawdza, że przy CUDA
   klatki NVDEC docierają do zamiany w pamięci karty; VP9 jest dodatkowo
@@ -96,6 +156,18 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   `PRISM_VIDEO_GPU=0` (dekodery programowe i `videoconvert`). Na drodze
   CUDA: 8 serii po 200 cykli bez zawieszenia, pamięć karty procesu testu
   10–210 MiB bez przyrostu.
+- Testy zmniejszania (obie drogi): kolory ćwiartek i obrót po
+  zmniejszeniu (także pionowy film w polu 150×777, z dekoderem
+  programowym przez CUDA); 640×360 w kolejnych polach, w tym nigdy
+  większy niż film, a na CUDA najwyżej 2× (pole 160×160 daje 320×180);
+  24 szybkie zmiany rozmiaru bez błędu; po pauzie i na końcu klatka
+  pokazana ponownie w pełnym rozmiarze, bez dalszego odtwarzania; w
+  teście cykli losowe pola przy otwieraniu i w trakcie. Plik z przeplotem
+  (720×576, 25i) jest odtwarzany bez grzebienia: wskaźnik 2,2 na obu
+  drogach, bez poprawki na CUDA 6,2. Test `video` sprawdza, że `probe`
+  rozpoznaje przeplot w MPEG-2. Po zmianie: 8 serii po 200 cykli z
+  losowymi polami bez zawieszenia, wątki i deskryptory bez przyrostu,
+  pamięć karty procesu testu 134–210 MiB.
 - Zależności: zamiast modułu multimediów GTK potrzebne są pliki nagłówkowe
   GStreamera (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`;
   `gstreamer1-devel`, `gstreamer1-plugins-base-devel`; na Arch i BSD są w

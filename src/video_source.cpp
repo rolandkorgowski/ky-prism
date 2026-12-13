@@ -282,7 +282,7 @@ Info probe(const QString &path, const Token &cancel, int timeoutMs) {
       {"-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
        formats, "-select_streams", "V:0", "-show_entries",
        "format=duration,format_name:stream=codec_name,width,height,"
-       "sample_aspect_ratio",
+       "sample_aspect_ratio,field_order",
        "-of", "json", inputUrl(path)},
       probeOutputCap, cancel, timeoutMs);
   QJsonParseError error{};
@@ -302,6 +302,8 @@ Info probe(const QString &path, const Token &cancel, int timeoutMs) {
     info.codec = stream.value("codec_name").toString().left(32);
     info.width = std::clamp(stream.value("width").toInt(), 0, 1 << 16);
     info.height = std::clamp(stream.value("height").toInt(), 0, 1 << 16);
+    const auto order = stream.value("field_order").toString();
+    info.interlaced = order == "tt" || order == "bb" || order == "tb" || order == "bt";
     const auto ratio = stream.value("sample_aspect_ratio").toString().split(':');
     if (ratio.size() == 2) {
       const int num = ratio[0].toInt(), den = ratio[1].toInt();

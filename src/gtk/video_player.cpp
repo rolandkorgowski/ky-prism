@@ -46,6 +46,7 @@ qint64 VideoPlayer::positionUs() const { return -1; }
 void VideoPlayer::seek(qint64, bool) {}
 void VideoPlayer::setMuted(bool) {}
 bool VideoPlayer::muted() const { return false; }
+void VideoPlayer::setViewSize(int, int) {}
 
 #else
 
@@ -76,6 +77,27 @@ constexpr const char *rgbFormat = "BGRA";
 #endif
 // A file that never gets ready (a decoder waiting forever) is reported.
 constexpr gint64 prepareLimitUs = 20 * G_USEC_PER_SEC;
+// A new picture size waits this long, so dragging the window's edge does not
+// renegotiate the pipeline at every step.
+constexpr gint64 viewSettleUs = 200 * 1000;
+
+// What the frames may be at most: the picture's size on screen. The scaler
+// fills these ranges keeping the proportions (GStreamer's caps fixation takes
+// the largest size of the right shape, the source size itself when it fits,
+// so nothing is scaled up). 0 × 0: anything. On the CUDA path the limit sits
+// between cudaconvertscale and cudadownload, in GPU memory: after
+// cudadownload, which cannot scale, a frame still on its way in the old size
+// made renegotiation fail ("not-negotiated") and stopped the video.
+GstCaps *fitCaps(int width, int height, bool cuda) {
+  if (width <= 0 || height <= 0)
+    return gst_caps_new_any();
+  GstCaps *caps = gst_caps_new_simple("video/x-raw", "width", GST_TYPE_INT_RANGE, 2,
+                                      width, "height", GST_TYPE_INT_RANGE, 2, height,
+                                      nullptr);
+  if (cuda)
+    gst_caps_set_features(caps, 0, gst_caps_features_new("memory:CUDAMemory", nullptr));
+  return caps;
+}
 
 std::atomic_int alive{0};
 
@@ -326,9 +348,41 @@ struct VideoSlot {
   bool closed = false, queued = false;
   std::optional<Picture> pending;
   VideoPlayer::Impl *owner = nullptr; // main thread only, valid until closed
+  // The frames' size limit, from the picture's size (main thread) and the
+  // video's own size (its caps, streaming thread).
+  GstElement *fit = nullptr; // the capsfilter (a reference), until closed
+  bool cuda = false;
+  int viewWidth = 0, viewHeight = 0, longSide = 0;
+  int limitWidth = -1, limitHeight = -1; // in `fit` now
   ~VideoSlot() {
     if (pending)
       g_bytes_unref(pending->bytes);
+    if (fit)
+      gst_object_unref(fit);
+  }
+  // With `m` held. cudaconvertscale samples bilinearly (one texture fetch per
+  // pixel, no mipmaps): scaled down more than 2× it skips pixels and fine
+  // detail shimmers. So CUDA scales down at most 2× (the limit is never below
+  // half the video's longer side, whatever the rotation) and GTK scales the
+  // rest while drawing, with mipmaps. videoscale's bilinear2 widens its
+  // filter instead and takes the whole way. True when the limit changed.
+  bool updateLimit() {
+    if (closed || !fit)
+      return false;
+    int width = viewWidth, height = viewHeight;
+    if (width > 0 && cuda && longSide > 0) {
+      const int half = std::min((longSide + 1) / 2, 16384);
+      width = std::max(width, half);
+      height = std::max(height, half);
+    }
+    if (width == limitWidth && height == limitHeight)
+      return false;
+    limitWidth = width;
+    limitHeight = height;
+    GstCaps *caps = fitCaps(width, height, cuda);
+    g_object_set(fit, "caps", caps, nullptr); // tells the scaler to renegotiate
+    gst_caps_unref(caps);
+    return true;
   }
 };
 using SlotRef = std::shared_ptr<VideoSlot>;
@@ -346,6 +400,9 @@ struct VideoPlayer::Impl {
   QString missingVideoDecoder; // GStreamer's name for the codec, if any
   QString info;                // pipelineInfo()
   GstElement *videoBin = nullptr; // owned by pipe
+  int viewWidth = 0, viewHeight = 0; // setViewSize()
+  gint64 viewSince = 0;
+  int lastWidth = 0, lastHeight = 0; // the last frame shown
 
   explicit Impl(VideoPlayer *owner) : q(owner) {}
   void show(const Picture &p) {
@@ -354,6 +411,8 @@ struct VideoPlayer::Impl {
       return;
     if (p.positionUs >= 0)
       lastFrameUs = p.positionUs;
+    lastWidth = p.width;
+    lastHeight = p.height;
     if (q->frame)
       q->frame(texture, p.positionUs);
     g_object_unref(texture);
@@ -503,6 +562,44 @@ struct VideoPlayer::Impl {
       break;
     }
   }
+  // A picture size that has held for a moment goes to the pipeline. A video
+  // that is paused, or at its end, shows its frame again when the limit grew
+  // and that frame was smaller than the video.
+  void applyViewSize() {
+    if (!slot || g_get_monotonic_time() - viewSince < viewSettleUs)
+      return;
+    bool larger = false, scaledDown = false;
+    {
+      std::lock_guard lock(slot->m);
+      if (viewWidth == slot->viewWidth && viewHeight == slot->viewHeight)
+        return;
+      const int oldWidth = slot->limitWidth, oldHeight = slot->limitHeight;
+      slot->viewWidth = viewWidth;
+      slot->viewHeight = viewHeight;
+      if (!slot->updateLimit())
+        return;
+      larger = oldWidth > 0 && (slot->limitWidth == 0 || slot->limitWidth > oldWidth ||
+                                slot->limitHeight > oldHeight);
+      scaledDown = slot->longSide <= 0 || std::max(lastWidth, lastHeight) < slot->longSide - 1;
+    }
+    if (larger && scaledDown && prepared && (!wantPlaying || ended))
+      refresh();
+  }
+  // The current frame decoded again (it then passes the new size limit),
+  // without playing on: a flushing, exact seek to it. At the end, the
+  // pipeline pauses first, so it does not reach the end a second time;
+  // play() still starts again from the beginning.
+  void refresh() {
+    if (ended) {
+      wantPlaying = false;
+      gst_element_set_state(pipe, GST_STATE_PAUSED);
+    }
+    const qint64 at = ended ? lastFrameUs : q->positionUs();
+    if (at >= 0)
+      gst_element_seek_simple(pipe, GST_FORMAT_TIME,
+                              GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE),
+                              gint64(at) * 1000);
+  }
   // Every 100 ms while a file is open: GStreamer's messages, then progress.
   void poll() {
     // A callback may close the player (or open the next file): keep our own
@@ -523,7 +620,9 @@ struct VideoPlayer::Impl {
         q->failed(QStringLiteral("Film nie jest gotowy po 20 s."));
     }
     if (pipe == own && q->progress)
-      q->progress();
+      q->progress(); // the view passes its size on from here
+    if (pipe == own)
+      applyViewSize();
     gst_object_unref(messages);
     gst_object_unref(own);
   }
@@ -611,13 +710,24 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   // frame out, and a software decoder's frames are uploaded once. Without
   // CUDA the processor does it; every step passes through untouched when the
   // decoder already delivers that.
+  //
+  // Without CUDA, playbin adds no converter of its own ("native video"): its
+  // videoscale, before our videoflip, fixed the size before the rotation was
+  // known, and a phone video came out too small. The deinterlacer playbin
+  // would add then comes first in our own chain (it passes progressive video
+  // through untouched). With CUDA, playbin's deinterlacer stays; for a file
+  // with fields our chain takes system memory only, so NVDEC hands its frames
+  // over there and the deinterlacer can read them (Options::interlaced).
   const bool cuda = setup().cuda;
-  GstElement *video = gst_parse_bin_from_description(
-      cuda ? "cudaupload ! cudaconvertscale video-direction=auto ! cudadownload ! "
-             "appsink name=frames"
-           : "videoconvert n-threads=4 ! videoflip video-direction=auto ! "
-             "videoscale ! appsink name=frames",
-      TRUE, &error);
+  const QByteArray description =
+      cuda ? QByteArray(options.interlaced ? "capsfilter caps=video/x-raw ! " : "") +
+                 "cudaupload ! cudaconvertscale video-direction=auto ! "
+                 "capsfilter name=fit ! cudadownload ! appsink name=frames"
+           : QByteArray(setup().deinterlace ? "deinterlace ! " : "") +
+                 "videoconvert n-threads=4 ! videoflip video-direction=auto ! "
+                 "videoscale method=bilinear2 ! capsfilter name=fit ! "
+                 "appsink name=frames";
+  GstElement *video = gst_parse_bin_from_description(description.constData(), TRUE, &error);
   g_clear_error(&error);
   // Classic playbin (decodebin2), not playbin3: GStreamer 1.28's decodebin3
   // can deadlock when the pipeline is stopped while a file is still exposing
@@ -644,6 +754,46 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   gst_caps_unref(caps);
   auto slot = std::make_shared<VideoSlot>();
   slot->owner = d.get();
+  slot->fit = gst_bin_get_by_name(GST_BIN(video), "fit");
+  slot->cuda = cuda;
+  slot->viewWidth = d->viewWidth;
+  slot->viewHeight = d->viewHeight;
+  {
+    std::lock_guard lock(slot->m);
+    slot->updateLimit();
+  }
+  {
+    // The video's size, as it reaches the bin: the 2× floor of the CUDA limit
+    // is set before the first frame is scaled (no renegotiation afterwards),
+    // and a paused video is not decoded again for a frame already whole.
+    GstPad *input = gst_element_get_static_pad(video, "sink");
+    gst_pad_add_probe(
+        input, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+        +[](GstPad *, GstPadProbeInfo *info, gpointer data) -> GstPadProbeReturn {
+          GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+          GstCaps *caps = nullptr;
+          if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+            return GST_PAD_PROBE_OK;
+          gst_event_parse_caps(event, &caps);
+          const GstStructure *st =
+              caps && gst_caps_get_size(caps) ? gst_caps_get_structure(caps, 0) : nullptr;
+          int width = 0, height = 0, parN = 1, parD = 1;
+          if (!st || !gst_structure_get_int(st, "width", &width) ||
+              !gst_structure_get_int(st, "height", &height) || width <= 0 || height <= 0)
+            return GST_PAD_PROBE_OK;
+          if (!gst_structure_get_fraction(st, "pixel-aspect-ratio", &parN, &parD) ||
+              parN <= 0 || parD <= 0)
+            parN = parD = 1;
+          const int shown = int(std::clamp<gint64>(gint64(width) * parN / parD, 1, 65536));
+          const SlotRef &slot = *static_cast<SlotRef *>(data);
+          std::lock_guard lock(slot->m);
+          slot->longSide = std::max(shown, height);
+          slot->updateLimit();
+          return GST_PAD_PROBE_OK;
+        },
+        new SlotRef(slot), +[](gpointer data) { delete static_cast<SlotRef *>(data); });
+    gst_object_unref(input);
+  }
   GstAppSinkCallbacks callbacks{};
   callbacks.new_preroll = +[](GstAppSink *s, gpointer data) {
     return deliver(s, true, data);
@@ -655,8 +805,10 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
       GST_APP_SINK(sink), &callbacks, new SlotRef(slot),
       +[](gpointer data) { delete static_cast<SlotRef *>(data); });
   gst_object_unref(sink);
-  // Video, audio and software volume; subtitles are not drawn.
-  const guint flags = 0x1 | 0x2 | 0x10 | (setup().deinterlace ? 0x200 : 0);
+  // Video, audio and software volume; subtitles are not drawn. Deinterlaced
+  // by playbin on the CUDA path, by our chain otherwise (native video).
+  const guint flags = 0x1 | 0x2 | 0x10 |
+                      (cuda ? (setup().deinterlace ? 0x200 : 0) : 0x40);
   g_object_set(pipe, "uri", uri, "video-sink", video, "flags", flags, "mute",
                gboolean(d->mute), nullptr);
   g_free(uri);
@@ -675,6 +827,7 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   d->missingVideoDecoder.clear();
   d->info.clear();
   d->videoBin = video;
+  d->lastWidth = d->lastHeight = 0;
   d->duration = d->lastFrameUs = -1;
   d->openedAt = g_get_monotonic_time();
   d->tick = g_timeout_add(
@@ -701,6 +854,8 @@ void VideoPlayer::close() {
       g_bytes_unref(d->slot->pending->bytes);
       d->slot->pending.reset();
     }
+    if (d->slot->fit)
+      gst_object_unref(std::exchange(d->slot->fit, nullptr));
   }
   d->slot.reset();
   gst_object_unref(d->bus);
@@ -762,6 +917,21 @@ void VideoPlayer::setMuted(bool muted) {
     g_object_set(d->pipe, "mute", gboolean(muted), nullptr);
 }
 bool VideoPlayer::muted() const { return d->mute; }
+void VideoPlayer::setViewSize(int width, int height) {
+  if (width <= 0 || height <= 0)
+    width = height = 0;
+  width = std::min(width, 16384);
+  height = std::min(height, 16384);
+  if (width && height) {
+    width = std::max(width, 16);
+    height = std::max(height, 16);
+  }
+  if (width == d->viewWidth && height == d->viewHeight)
+    return;
+  d->viewWidth = width;
+  d->viewHeight = height;
+  d->viewSince = g_get_monotonic_time();
+}
 QString VideoPlayer::pipelineInfo() const { return d->info; }
 
 #endif

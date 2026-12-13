@@ -236,9 +236,9 @@ To see what is missing without installing anything:
   the library shows a frame with ▶ and the duration, ← / → walk photos and
   videos alike, and a video plays in the window with ky-prism's own player:
   GStreamer decodes (NVIDIA NVDEC first when present), on NVIDIA cards CUDA
-  turns 10-bit frames into 8-bit and rotates phone videos on the GPU, GTK
-  draws the frames and converts their colours on the GPU, and a small bar
-  under the picture
+  turns 10-bit frames into 8-bit, rotates phone videos and scales frames
+  down to the picture's size on screen on the GPU, GTK draws the frames and
+  converts their colours on the GPU, and a small bar under the picture
   plays, pauses, seeks and mutes. Thumbnails come from
   `ffmpeg` run as a separate, time- and memory-limited process, so a broken
   or hostile file can at most stay without a thumbnail. Space plays/pauses,

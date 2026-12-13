@@ -18,6 +18,7 @@ struct Info {
   qint64 durationMs = -1; // -1: unknown
   int width = 0, height = 0;
   double sampleAspect = 1.0;
+  bool interlaced = false; // fields (tt, bb, tb, bt), e.g. camcorders, TV
   QString codec, container;
 };
 struct Thumbnail {

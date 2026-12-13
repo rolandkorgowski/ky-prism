@@ -11,8 +11,9 @@
 // OpenGL context thread behind for every file and crashed in GstPlay's thread
 // while closing. Here the decoder (NVIDIA's NVDEC first, see applyDecoderRanks)
 // keeps its frames on the GPU, where CUDA turns them into 8-bit NV12 and
-// rotates them (phone videos) before one copy to system memory; without CUDA
-// GStreamer's videoconvert and videoflip do that on the processor. On GTK 4.20
+// rotates them (phone videos) and scales them down to the picture's size on
+// screen before one copy to system memory; without CUDA GStreamer's
+// videoconvert, videoflip and videoscale do that on the processor. On GTK 4.20
 // and newer GTK converts NV12 to RGB on the GPU while drawing.
 //
 // Threads: GStreamer's streaming threads only copy a frame into a small shared
@@ -25,6 +26,11 @@ public:
   struct Options {
     bool rgb = false;         // BGRx frames even where GTK takes NV12 (tests)
     bool silentAudio = false; // no audio output at all (tests)
+    // The file has fields (VideoSource::Info::interlaced). On the CUDA path
+    // NVDEC then hands its frames over in system memory, where GStreamer's
+    // deinterlacer works; it cannot read GPU memory and would pass them on
+    // combed. The processor path deinterlaces whatever comes.
+    bool interlaced = false;
   };
   VideoPlayer();
   ~VideoPlayer();
@@ -75,6 +81,12 @@ public:
   void seek(qint64 us, bool exact = true);
   void setMuted(bool muted);
   bool muted() const;
+  // The picture's size on screen, in device pixels (0 × 0: no limit). Frames
+  // are scaled down to fit it, keeping their proportions, before they leave
+  // the GPU (or the conversion on the processor), so the frame copy and GTK's
+  // upload handle only the pixels that are shown; never scaled up. May be
+  // called often: a new size takes effect once it has held for 200 ms.
+  void setViewSize(int width, int height);
   // Once prepared: the decoder and what reaches the conversion, e.g.
   // "nvh265dec → video/x-raw(memory:CUDAMemory), P010_10LE" (tests, status).
   QString pipelineInfo() const;
