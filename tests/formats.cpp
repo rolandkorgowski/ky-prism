@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 using vips::VImage;
 
@@ -206,6 +207,47 @@ int main(int argc, char **argv) {
   const QString jpeg = dir + "/rotated.jpg";
   check(save(rotated, jpeg, VImage::option()->set("Q", 95)), "JPEG saved");
   turned("JPEG", jpeg, false, skipped);
+
+  // A phone-sized JPEG turned by EXIF (iPhone portrait: 6, upside down: 3).
+  // Its preview is decoded with little or no shrink, so turning it must not
+  // read a sequential JPEG out of order (a black window in 0.16).
+  for (const int orientation : {6, 3, 8}) {
+    const QString name = QString("JPEG 8000×4000, orientation %1")
+                             .arg(orientation);
+    auto big = landscape().resize(125.0, VImage::option()->set(
+                                             "kernel", VIPS_KERNEL_NEAREST));
+    auto block = std::vector<unsigned char>(exif, exif + sizeof exif);
+    block[24] = static_cast<unsigned char>(orientation);
+    big = big.copy();
+    vips_image_set_blob_copy(big.get_image(), VIPS_META_EXIF_NAME,
+                             block.data(), block.size());
+    big.set(VIPS_META_ORIENTATION, orientation);
+    const QString path = dir + QString("/IMG_%1.JPG").arg(orientation);
+    check(save(big, path, VImage::option()->set("Q", 90)), name + ": saved");
+    const bool portrait = orientation >= 5;
+    const QSize upright = portrait ? QSize(4000, 8000) : QSize(8000, 4000);
+    for (const int edge : {4096, 2048, 1024}) {
+      auto token = std::make_shared<std::atomic_bool>(false);
+      Document doc;
+      try {
+        const auto info = doc.open(path, {}, token, {}, edge);
+        const auto &p = info.preview;
+        check(info.size == upright, name + ": size");
+        check(!p.isNull() && (p.height() > p.width()) == portrait,
+              name + QString(": preview %1 upright").arg(edge));
+        if (p.isNull())
+          continue;
+        // 6: red on top; 8: blue on top; 3: blue left, red right.
+        const QColor first = portrait ? p.pixelColor(p.width() / 2, p.height() / 8)
+                                      : p.pixelColor(p.width() / 8, p.height() / 2);
+        const bool redFirst = orientation == 6;
+        check(redFirst ? near(first, 220, 30, 30) : near(first, 30, 30, 220),
+              name + QString(": preview %1 colours").arg(edge));
+      } catch (const std::exception &e) {
+        check(false, name + QString(": preview %1: ").arg(edge) + e.what());
+      }
+    }
+  }
 
   QString avif;
   if (hasOperation("webpsave")) {

@@ -5,6 +5,18 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 
 ## Po 0.16 — WebP, HEIC (iPhone) i AVIF
 
+- Czarny ekran przy pionowych JPEG z iPhone'a (np. 48 Mpx z iPhone'a 16 Pro,
+  orientacja EXIF 6): podgląd JPEG czyta plik sekwencyjnie i z niewielkim
+  pomniejszeniem, a obrót o 90° (także 180° i odbicia) czyta wiersze nie po
+  kolei. libvips przerywał wtedy dekodowanie („VipsJpeg: out of order read”),
+  podgląd nie powstawał i zostawał czarny ekran. Działało tylko przy małym
+  oknie (pomniejszenie 8). Teraz obrócony podgląd jest najpierw dekodowany do
+  pamięci, a dopiero potem obracany (`uprightFromSequential`, także dla
+  wczesnego podglądu z miniatury EXIF). Zdjęcia bez obrotu dalej są
+  czytane strumieniowo. HEIC szedł inną drogą, dlatego działał.
+- Test `formats`: JPEG 8000×4000 z orientacją 6, 3 i 8 otwierany z podglądem
+  4096, 2048 i 1024; przed poprawką kończył się błędem „out of order read”.
+
 - Biblioteka (lista i miniatury), przeglądanie folderu strzałkami i plik
   `.desktop` znają teraz `.webp`, `.heic`, `.heif`, `.hif` i `.avif`
   (wielkość liter bez znaczenia, więc także `IMG_0001.HEIC` z iPhone'a).

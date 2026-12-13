@@ -70,6 +70,15 @@ void Document::clearSharedPreviews() {
 static void fail(const QString &s) {
   throw std::runtime_error(s.toStdString());
 }
+// Turning a photo upright (EXIF orientation 2–8) reads its rows out of order,
+// which a sequential JPEG load refuses ("out of order read"). Such a preview
+// is decoded into memory first; an upright photo keeps streaming.
+static VImage uprightFromSequential(VImage image) {
+  image = withExifOrientation(image);
+  if (exifOrientation(image) > 1)
+    image = image.copy_memory();
+  return image.autorot();
+}
 static VImage displayImage(VImage source, const QString &profile,
                            QString &note) {
   if (source.format() == VIPS_FORMAT_FLOAT ||
@@ -495,7 +504,7 @@ Info Document::open(const QString &path, const QString &profile,
                          std::max(original.width(), original.height()))) {
           thumb = thumb.copy();
           thumb.set(VIPS_META_ORIENTATION, orientation);
-          thumb = thumb.autorot();
+          thumb = uprightFromSequential(thumb);
           QString ignored;
           thumb = displayImage(thumb, profile, ignored);
           auto preview = pixels(thumb, cancel);
@@ -520,13 +529,12 @@ Info Document::open(const QString &path, const QString &profile,
            std::max(original.width(), original.height()) / (shrink * 2) >=
                previewEdge)
       shrink *= 2;
-    preview = withExifOrientation(
-                  VImage::jpegload(QFile::encodeName(path).constData(),
-                                   VImage::option()
-                                       ->set("shrink", shrink)
-                                       ->set("access", VIPS_ACCESS_SEQUENTIAL)
-                                       ->set("fail_on", VIPS_FAIL_ON_ERROR)))
-                  .autorot();
+    preview = uprightFromSequential(
+        VImage::jpegload(QFile::encodeName(path).constData(),
+                         VImage::option()
+                             ->set("shrink", shrink)
+                             ->set("access", VIPS_ACCESS_SEQUENTIAL)
+                             ->set("fail_on", VIPS_FAIL_ON_ERROR)));
     QString ignored;
     preview = displayImage(preview, profile, ignored);
     int previewLevel = int(std::log2(shrink));
