@@ -229,6 +229,7 @@ public:
       PhotoFileDialog chooser(
           this, history.current(),
           "Zdjęcia (*.jpg *.jpeg *.JPG *.JPEG *.tif *.tiff *.TIF *.TIFF *.png "
+          "*.webp *.heic *.HEIC *.heif *.hif *.avif "
           "*.raw *.cr2 *.cr3 *.nef *.arw *.dng *.raf *.rw2 *.orf "
           "*.fff);;Wszystkie pliki (*)");
       if (chooser.exec()==QDialog::Accepted && !chooser.selectedFiles().isEmpty())
@@ -425,6 +426,7 @@ public:
     fileModel->setIconProvider(&safeIcons);
     fileModel->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
     fileModel->setNameFilters({"*.jpg", "*.jpeg", "*.tif", "*.tiff", "*.png",
+                               "*.webp", "*.heic", "*.heif", "*.hif", "*.avif",
                                "*.raw", "*.cr2",  "*.cr3", "*.nef",  "*.nrw",
                                "*.arw", "*.dng",  "*.raf", "*.rw2",  "*.orf",
                                "*.pef", "*.srw",  "*.3fr", "*.fff",  "*.iiq",
@@ -1415,8 +1417,8 @@ public:
       QStringList list;
       QDirIterator it(dir, QDir::Files | QDir::Readable);
       QRegularExpression supported(
-          "\\.(jpe?g|tiff?|png|raw|cr[23]|fff|nef|nrw|arw|dng|raf|rw2|orf|pef|"
-          "srw|3fr|iiq|kdc|mos)$",
+          "\\.(jpe?g|tiff?|png|webp|heic|heif|hif|avif|raw|cr[23]|fff|nef|nrw|"
+          "arw|dng|raf|rw2|orf|pef|srw|3fr|iiq|kdc|mos)$",
           QRegularExpression::CaseInsensitiveOption);
       int entries = 0;
       while (!cancelled->load() && it.hasNext() && entries++ < 50000) {

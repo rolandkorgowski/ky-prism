@@ -1,0 +1,281 @@
+// WebP, AVIF and HEIC through the engine: the photo opens, turns upright
+// exactly once, keeps transparency and high bit depth, and gives a thumbnail.
+// Fixtures are written at run time; a format whose encoder this libvips or
+// libheif lacks is reported as skipped.
+#include "document.h"
+#include "raster_source.h"
+#include "thumbnail_cache.h"
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QImage>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <cstdio>
+#include <cstdlib>
+
+using vips::VImage;
+
+namespace {
+int failures = 0;
+void check(bool ok, const QString &what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what.toUtf8().constData());
+    ++failures;
+  }
+}
+bool near(QColor c, int r, int g, int b) {
+  return std::abs(c.red() - r) <= 40 && std::abs(c.green() - g) <= 40 &&
+         std::abs(c.blue() - b) <= 40;
+}
+bool hasOperation(const char *name) {
+  return vips_type_find("VipsOperation", name) != 0;
+}
+// 64×32, red left half and blue right half: a turn shows in the pixels.
+VImage landscape() {
+  auto rgb = [](double r, double g, double b) {
+    return VImage::black(32, 32, VImage::option()->set("bands", 3))
+        .new_from_image({r, g, b});
+  };
+  return rgb(220, 30, 30)
+      .join(rgb(30, 30, 220), VIPS_DIRECTION_HORIZONTAL)
+      .cast(VIPS_FORMAT_UCHAR)
+      .copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+}
+// Writes `image` with libvips; false when this build cannot (no encoder).
+bool save(const VImage &image, const QString &path, vips::VOption *options) {
+  try {
+    image.write_to_file(path.toUtf8().constData(), options);
+    return QFile::exists(path);
+  } catch (const vips::VError &) {
+    vips_error_clear();
+    return false;
+  }
+}
+QImage photo(Document &doc) {
+  return QImage::fromData(doc.encodePng(1 << 20));
+}
+QImage thumb(const QString &path, int edge = 64) {
+  auto token = std::make_shared<std::atomic_bool>(false);
+  return decodeThumbnail(path, edge, token);
+}
+// Portrait photo stored as landscape pixels with EXIF orientation 6: upright
+// it is 32×64 with red on top. A second turn would make it 64×32 again.
+void upright(const QString &name, const QString &path) {
+  auto token = std::make_shared<std::atomic_bool>(false);
+  Document doc;
+  try {
+    const auto info = doc.open(path, {}, token);
+    check(info.size == QSize(32, 64), name + ": upright once (size " +
+                                          QString::number(info.size.width()) +
+                                          "×" +
+                                          QString::number(info.size.height()) +
+                                          ")");
+    const auto image = photo(doc);
+    check(image.size() == QSize(32, 64), name + ": rendered upright");
+    if (image.size() == QSize(32, 64)) {
+      check(near(image.pixelColor(16, 8), 220, 30, 30), name + ": red on top");
+      check(near(image.pixelColor(16, 56), 30, 30, 220),
+            name + ": blue at the bottom");
+    }
+  } catch (const std::exception &e) {
+    check(false, name + ": open: " + QString::fromUtf8(e.what()));
+  }
+  try {
+    const auto small = thumb(path);
+    check(small.size() == QSize(32, 64),
+          name + ": thumbnail upright once (size " +
+              QString::number(small.width()) + "×" +
+              QString::number(small.height()) + ")");
+    if (small.size() == QSize(32, 64))
+      check(near(small.pixelColor(16, 8), 220, 30, 30),
+            name + ": thumbnail red on top");
+  } catch (const std::exception &e) {
+    check(false, name + ": thumbnail: " + QString::fromUtf8(e.what()));
+  }
+}
+void transparent(const QString &name, const QString &path) {
+  auto token = std::make_shared<std::atomic_bool>(false);
+  Document doc;
+  try {
+    check(doc.open(path, {}, token).size == QSize(64, 32), name + ": size");
+    const auto image = photo(doc);
+    check(image.hasAlphaChannel(), name + ": alpha kept");
+    if (!image.isNull())
+      check(image.pixelColor(8, 8).alpha() < 30 &&
+                image.pixelColor(56, 8).alpha() > 220,
+            name + ": alpha values");
+  } catch (const std::exception &e) {
+    check(false, name + ": open: " + QString::fromUtf8(e.what()));
+  }
+}
+// The decoder message when libheif has no codec (child process, see main).
+int decoderMissing(const QString &path) {
+  auto token = std::make_shared<std::atomic_bool>(false);
+  Document doc;
+  try {
+    doc.open(path, {}, token);
+    std::puts("formats: libheif decoders are built in; missing codec skipped");
+    return 0;
+  } catch (const std::exception &e) {
+    const QString text = QString::fromUtf8(e.what());
+    if (text == heifDecoderMissingText())
+      std::puts("formats: missing codec message ok");
+    else
+      std::fprintf(stderr, "FAIL: missing codec message: %s\n", e.what());
+    try {
+      thumb(path);
+      std::fputs("FAIL: thumbnail without a codec\n", stderr);
+      return 1;
+    } catch (const std::exception &t) {
+      if (QString::fromUtf8(t.what()) != heifDecoderMissingText()) {
+        std::fprintf(stderr, "FAIL: thumbnail message: %s\n", t.what());
+        return 1;
+      }
+    }
+    return text == heifDecoderMissingText() ? 0 : 1;
+  }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  QCoreApplication app(argc, argv);
+  if (VIPS_INIT(argv[0]))
+    return 2;
+  vips_cache_set_max(0);
+  if (argc == 3 && QByteArray(argv[1]) == "--decoder-missing")
+    return decoderMissing(QString::fromLocal8Bit(argv[2]));
+  QTemporaryDir tmp;
+  const QString dir = tmp.path();
+  QStringList skipped;
+
+  // The listed extensions all reach a loader the engine accepts.
+  for (const char *loader :
+       {"VipsForeignLoadHeifSource", "VipsForeignLoadWebpSource",
+        "VipsForeignLoadJpegSource", "VipsForeignLoadTiffSource",
+        "VipsForeignLoadPngSource"})
+    check(supportedLoader(loader), QString("accepted: ") + loader);
+  check(!supportedLoader("VipsForeignLoadSvgSource") && !supportedLoader(nullptr),
+        "other loaders refused");
+  check(heifLoader("VipsForeignLoadHeifSource") &&
+            !heifLoader("VipsForeignLoadWebpSource"),
+        "HEIF loader recognised");
+  check(unsupportedFormat("HEIC", nullptr).contains("libheif") &&
+            unsupportedFormat("avif", nullptr).contains("libheif") &&
+            unsupportedFormat("webp", nullptr).contains("libwebp") &&
+            unsupportedFormat("heic", "VipsForeignLoadSvgSource")
+                .startsWith("Obsługiwane:"),
+        "unsupported format messages");
+
+  auto rotated = landscape().copy();
+  rotated.set(VIPS_META_ORIENTATION, 6);
+  // Reference: the same picture as JPEG turns the same way.
+  const QString jpeg = dir + "/rotated.jpg";
+  check(save(rotated, jpeg, VImage::option()->set("Q", 95)), "JPEG saved");
+  upright("JPEG", jpeg);
+
+  QString avif;
+  if (hasOperation("webpsave")) {
+    const QString webp = dir + "/rotated.WEBP";
+    if (save(rotated, webp, VImage::option()->set("Q", 95))) {
+      upright("WebP", webp);
+      const QString alpha = dir + "/alpha.webp";
+      auto rgba = landscape().bandjoin(
+          VImage::black(32, 32).join(VImage::black(32, 32) + 255,
+                                     VIPS_DIRECTION_HORIZONTAL)
+              .cast(VIPS_FORMAT_UCHAR));
+      check(save(rgba, alpha, VImage::option()->set("lossless", true)),
+            "WebP with alpha saved");
+      transparent("WebP alpha", alpha);
+    } else
+      skipped << "WebP (zapis)";
+  } else
+    skipped << "WebP";
+
+  if (hasOperation("heifsave")) {
+    avif = dir + "/rotated.avif";
+    if (save(rotated, avif,
+             VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_AV1)
+                 ->set("Q", 90))) {
+      upright("AVIF", avif);
+      // Upright pixels with a stale EXIF orientation, as an iPhone HEIC has.
+      {
+        auto loaded = VImage::new_from_file(avif.toUtf8().constData());
+        check(loaded.width() == 32 && !loaded.get_typeof(VIPS_META_ORIENTATION),
+              "libheif turned the pixels itself");
+      }
+      const QString alpha = dir + "/alpha.avif";
+      auto rgba = landscape().bandjoin(
+          VImage::black(32, 32).join(VImage::black(32, 32) + 255,
+                                     VIPS_DIRECTION_HORIZONTAL)
+              .cast(VIPS_FORMAT_UCHAR));
+      if (save(rgba, alpha,
+               VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_AV1)
+                   ->set("lossless", true)))
+        transparent("AVIF alpha", alpha);
+      else
+        skipped << "AVIF z przezroczystością";
+      // 12-bit AVIF arrives as 16-bit RGB.
+      const QString deep = dir + "/deep.avif";
+      auto wide = landscape()
+                      .cast(VIPS_FORMAT_USHORT)
+                      .linear(257.0, 0.0)
+                      .cast(VIPS_FORMAT_USHORT)
+                      .copy(VImage::option()->set("interpretation",
+                                                  VIPS_INTERPRETATION_RGB16));
+      if (save(wide, deep,
+               VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_AV1)
+                   ->set("bitdepth", 12)
+                   ->set("Q", 90))) {
+        auto token = std::make_shared<std::atomic_bool>(false);
+        Document doc;
+        try {
+          check(doc.open(deep, {}, token).size == QSize(64, 32), "AVIF 12-bit size");
+          const auto image = photo(doc);
+          check(!image.isNull() && near(image.pixelColor(8, 16), 220, 30, 30) &&
+                    near(image.pixelColor(56, 16), 30, 30, 220),
+                "AVIF 12-bit colours");
+          check(!thumb(deep).isNull(), "AVIF 12-bit thumbnail");
+        } catch (const std::exception &e) {
+          check(false, QString("AVIF 12-bit: ") + e.what());
+        }
+      } else
+        skipped << "AVIF 12-bit";
+    } else {
+      avif.clear();
+      skipped << "AVIF (brak kodera AV1)";
+    }
+    const QString heic = dir + "/IMG_0001.HEIC";
+    if (save(rotated, heic,
+             VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_HEVC)
+                 ->set("Q", 90)))
+      upright("HEIC", heic);
+    else
+      skipped << "HEIC (brak kodera HEVC, np. x265)";
+  } else
+    skipped << "HEIC/AVIF (libvips bez libheif)";
+
+  // Without codec plugins libheif still reads the header; the photo and its
+  // thumbnail then fail with a message that names the missing plugin.
+  if (!avif.isEmpty()) {
+    QDir(dir).mkdir("no-plugins");
+    QProcess child;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("LIBHEIF_PLUGIN_PATH", dir + "/no-plugins");
+    child.setProcessEnvironment(env);
+    child.setProcessChannelMode(QProcess::ForwardedChannels);
+    child.start(QCoreApplication::applicationFilePath(),
+                {"--decoder-missing", avif});
+    check(child.waitForFinished(60000) && child.exitStatus() == QProcess::NormalExit &&
+              child.exitCode() == 0,
+          "missing codec run");
+  }
+
+  vips_shutdown();
+  if (!skipped.isEmpty())
+    std::printf("formats: skipped: %s\n", skipped.join(", ").toUtf8().constData());
+  if (failures)
+    return 1;
+  std::puts("formats: ok");
+  return 0;
+}

@@ -388,10 +388,10 @@ Info Document::open(const QString &path, const QString &profile,
     if (!raster)
       raster = std::make_unique<RasterSource>(path, cancel);
     const char *loader = vips_foreign_find_load_source(raster->get());
-    if (!loader || (!strstr(loader, "LoadJpeg") &&
-                    !strstr(loader, "LoadTiff") && !strstr(loader, "LoadPng")))
-      fail("Obsługiwane: JPEG, TIFF, PNG i RAW z LibRaw.");
+    if (!supportedLoader(loader))
+      fail(unsupportedFormat(fi.suffix(), loader));
     jpeg = strstr(loader, "LoadJpeg") != nullptr;
+    const bool heif = heifLoader(loader);
     VipsImage *p = nullptr;
     // Calling loader directly avoids interpreting square brackets in filenames
     // as options.
@@ -412,6 +412,20 @@ Info Document::open(const QString &path, const QString &profile,
     if (storage.isValid() &&
         quint64(storage.bytesAvailable()) < scratch + 512ULL * 1024 * 1024)
       fail("Za mało miejsca na dysku tymczasowym do bezpiecznego dekodowania.");
+    if (heif) {
+      // libheif decodes the whole picture on the first pixel read; doing it
+      // here turns a missing codec plugin into a message instead of failed
+      // tiles. The decoded picture stays with the loader for later reads.
+      try {
+        (void)source.extract_area(0, 0, 1, 1).avg();
+      } catch (const vips::VError &e) {
+        if (heifDecoderMissing(e.what())) {
+          vips_error_clear();
+          fail(heifDecoderMissingText());
+        }
+        throw;
+      }
+    }
     char **fields = vips_image_get_fields(source.get_image());
     for (char **f = fields; f && *f; ++f) {
       if (note.size() > 24000)
@@ -426,7 +440,10 @@ Info Document::open(const QString &path, const QString &profile,
       }
     }
     g_strfreev(fields);
-    source = withExifOrientation(source);
+    // HEIC/AVIF arrive upright; their EXIF block still names the camera's
+    // orientation, which would turn the photo a second time.
+    if (!heif)
+      source = withExifOrientation(source);
     if (source.get_typeof(VIPS_META_ORIENTATION))
       orientation = source.get_int(VIPS_META_ORIENTATION);
     source = source.autorot();

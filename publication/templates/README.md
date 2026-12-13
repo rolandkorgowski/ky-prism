@@ -1,7 +1,7 @@
 # ky-prism
 
 GPU photo viewer by **Krzysztof Kylen Lenartowicz**. Free to use and share.
-JPEG, TIFF and camera RAW; asynchronous loading, OpenGL image/thumbnail
+JPEG, TIFF, PNG, WebP, HEIC (iPhone), AVIF and camera RAW; asynchronous loading, OpenGL image/thumbnail
 rendering, zoom and pan, EXIF, ICC colour management, tabs, comparison,
 favourites, folder bookmarks, file copy and duplicate search.
 

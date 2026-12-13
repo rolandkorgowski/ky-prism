@@ -21,10 +21,11 @@ MODULES = ['gtk4', 'gtk4-unix-print', 'epoxy', 'Qt6Core', 'Qt6Gui', 'Qt6Concurre
 # package names (pkg / pkg_add); pkg-config, make and the C++ compiler are in
 # the BSD base system.
 PACKAGES = {
-    'arch': ['base-devel', 'cmake', 'pkgconf', 'python', 'qt6-base', 'gtk4', 'libepoxy', 'libvips', 'libraw',
+    'arch': ['base-devel', 'cmake', 'pkgconf', 'python', 'qt6-base', 'gtk4', 'libepoxy', 'libvips', 'libheif', 'libraw',
              'libglvnd', 'libjpeg-turbo', 'lcms2', 'zlib', 'util-linux', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
     'debian': ['build-essential', 'cmake', 'pkg-config', 'python3', 'qt6-base-dev', 'qt6-base-dev-tools',
-               'libqt6opengl6-dev', 'libgtk-4-dev', 'libepoxy-dev', 'libvips-dev', 'libraw-dev', 'liblcms2-dev',
+               'libqt6opengl6-dev', 'libgtk-4-dev', 'libepoxy-dev', 'libvips-dev', 'libheif-plugin-libde265',
+               'libraw-dev', 'liblcms2-dev',
                'libjpeg-dev', 'zlib1g-dev', 'libglvnd-dev', 'libegl-dev', 'libgl-dev', 'util-linux', 'udisks2',
                'desktop-file-utils', 'xdg-utils'],
     'fedora': ['gcc-c++', 'make', 'cmake', 'pkgconf-pkg-config', 'python3', 'qt6-qtbase-devel', 'gtk4-devel',

@@ -771,8 +771,8 @@ struct PrismWindow::Impl : QObject {
       QStringList list;
       QDirIterator it(dir, QDir::Files | QDir::Readable);
       QRegularExpression supported(
-          "\\.(jpe?g|tiff?|png|raw|cr[23]|fff|nef|nrw|arw|dng|raf|rw2|orf|pef|"
-          "srw|3fr|iiq|kdc|mos)$",
+          "\\.(jpe?g|tiff?|png|webp|heic|heif|hif|avif|raw|cr[23]|fff|nef|nrw|"
+          "arw|dng|raf|rw2|orf|pef|srw|3fr|iiq|kdc|mos)$",
           QRegularExpression::CaseInsensitiveOption);
       int entries = 0;
       while (!cancelled->load() && it.hasNext() && entries++ < 50000) {

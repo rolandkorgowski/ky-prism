@@ -203,9 +203,12 @@ To see what is missing without installing anything:
 
 - GPU canvas (OpenGL / OpenGL ES) with a tiled 16-bit pyramid; smooth zoom
   and panning even for very large photos, and exact 1:1 pixels.
-- JPEG, PNG, TIFF and camera RAW files (Canon, Nikon, Sony, Fujifilm,
-  Panasonic, Olympus, Pentax, DNG and others via LibRaw), with ICC colour
-  management.
+- JPEG, PNG, TIFF, WebP, HEIC/HEIF (iPhone photos), AVIF and camera RAW
+  files (Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, DNG and
+  others via LibRaw), with ICC colour management. HEIC and AVIF are decoded
+  by libheif: HEIC needs its libde265 plugin (Ubuntu/Debian package
+  `libheif-plugin-libde265`, installed by `./run.sh install` on a fresh
+  system), AVIF needs dav1d or aom.
 - Mouse: the wheel zooms; a horizontal wheel (e.g. the thumb wheel of a
   Logitech MX Master) or a sideways touchpad swipe moves an enlarged photo
   left and right; the side buttons go back / forward through the folder

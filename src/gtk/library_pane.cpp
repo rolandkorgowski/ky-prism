@@ -67,9 +67,10 @@ QString naturalText(const QString &name, bool pad) {
 }
 const QSet<QString> &photoTypes() {
   static const QSet<QString> types{
-      "jpg", "jpeg", "tif", "tiff", "png", "raw", "cr2", "cr3",
-      "nef", "nrw",  "arw", "dng",  "raf", "rw2", "orf", "pef",
-      "srw", "3fr",  "fff", "iiq",  "kdc", "mos"};
+      "jpg", "jpeg", "tif", "tiff", "png", "webp", "heic", "heif",
+      "hif", "avif", "raw",  "cr2", "cr3", "nef",  "nrw",  "arw",
+      "dng", "raf",  "rw2",  "orf", "pef", "srw",  "3fr",  "fff",
+      "iiq", "kdc",  "mos"};
   return types;
 }
 } // namespace

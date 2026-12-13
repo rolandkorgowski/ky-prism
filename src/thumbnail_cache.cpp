@@ -227,8 +227,7 @@ QImage decodeThumbnail(const QString &path, int edge,
   if (!raster)
     raster = std::make_unique<RasterSource>(path, token);
   const char *loader = vips_foreign_find_load_source(raster->get());
-  if (!loader || (!strstr(loader, "LoadJpeg") && !strstr(loader, "LoadTiff") &&
-                  !strstr(loader, "LoadPng")))
+  if (!supportedLoader(loader))
     throw std::runtime_error("Nieobsługiwany format miniatury");
   if (embeddedOnly && !strstr(loader, "LoadJpeg"))
     return {};
@@ -278,7 +277,8 @@ QImage decodeThumbnail(const QString &path, int edge,
     throw vips::VError();
   VImage result(thumb);
   // libvips without libexif cannot turn the thumbnail upright by itself.
-  if (!image.get_typeof(VIPS_META_ORIENTATION)) {
+  // HEIC/AVIF arrive upright from libheif; their EXIF orientation is stale.
+  if (!heifLoader(loader) && !image.get_typeof(VIPS_META_ORIENTATION)) {
     const int orientation = exifOrientation(image);
     if (orientation > 1) {
       result = result.copy();
@@ -286,7 +286,17 @@ QImage decodeThumbnail(const QString &path, int edge,
       result = result.autorot();
     }
   }
-  return output(result, token);
+  if (!heifLoader(loader))
+    return output(result, token);
+  // A missing libheif codec plugin only shows when the pixels are read.
+  try {
+    return output(result, token);
+  } catch (const vips::VError &e) {
+    if (!heifDecoderMissing(e.what()))
+      throw;
+    vips_error_clear();
+    throw std::runtime_error(heifDecoderMissingText().toStdString());
+  }
 }
 ThumbnailCache::ThumbnailCache(QObject *parent)
     : QObject(parent), diskDirectory(ThumbnailDisk::root()) {

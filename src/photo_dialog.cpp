@@ -15,7 +15,7 @@
 
 namespace {
 bool photoFile(const QFileInfo &file) {
-  static const QSet<QString> types{"jpg","jpeg","tif","tiff","png","webp","avif","heic",
+  static const QSet<QString> types{"jpg","jpeg","tif","tiff","png","webp","avif","heic","heif","hif",
     "raw","cr2","cr3","nef","nrw","arw","dng","raf","rw2","orf","pef","srw","3fr","fff","iiq","kdc","mos"};
   return types.contains(file.suffix().toLower()) && file.isFile();
 }

@@ -3,6 +3,42 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.16 — WebP, HEIC (iPhone) i AVIF
+
+- Biblioteka (lista i miniatury), przeglądanie folderu strzałkami i plik
+  `.desktop` znają teraz `.webp`, `.heic`, `.heif`, `.hif` i `.avif`
+  (wielkość liter bez znaczenia, więc także `IMG_0001.HEIC` z iPhone'a).
+  Wcześniej te pliki w ogóle nie pojawiały się w bibliotece, a dekoder
+  przepuszczał tylko JPEG, TIFF i PNG.
+- Silnik (`Document::open`, `decodeThumbnail`) przyjmuje loadery libvips
+  `heifload` (HEIC/HEIF/AVIF, przez libheif) i `webpload`. Lista loaderów
+  pozostaje jawna (`supportedLoader` w `raster_source.h`); inne formaty, które
+  libvips umie otworzyć, nadal są odrzucane.
+- Orientacja: libheif sam obraca piksele (irot/imir), a libvips usuwa wtedy
+  pole orientacji, ale blok EXIF w pliku dalej mówi np. „6”. Zapasowy odczyt
+  orientacji z surowego EXIF (dla libvips bez libexif) obróciłby takie zdjęcie
+  drugi raz — pionowe zdjęcie z iPhone'a leżałoby na boku. Dla HEIF/AVIF ten
+  odczyt jest pomijany, w podglądzie i w miniaturze.
+- Komunikaty: gdy libvips nie ma libheif albo libwebp (np. inny build na BSD),
+  plik `.heic`/`.avif`/`.webp` dostaje komunikat o brakującej bibliotece.
+  Gdy libheif nie ma wtyczki dekodera (HEVC: libde265, AV1: dav1d lub aom),
+  nagłówek czyta się poprawnie, a błąd wychodzi dopiero przy pikselach;
+  podgląd sprawdza to od razu, a podgląd i miniatura podają nazwę wtyczki.
+- Zależności: Ubuntu/Debian instaluje bez „Recommends”, a wtyczka HEVC jest
+  tam tylko „Suggests”, więc lista pakietów ma `libheif-plugin-libde265`; na
+  Arch `libheif` jest dla libvips opcjonalny, więc jest na liście. Pakiety
+  instalują się, gdy brakuje czegoś z wymaganych zależności (świeży system);
+  istniejąca instalacja ich nie wymusza.
+- Domyślne programy: `.desktop` rejestruje też `image/webp`, `image/heic`,
+  `image/heif` i `image/avif`, więc `./run.sh install` ustawia ky-prism jako
+  domyślną przeglądarkę także dla nich (tak jak dla JPEG).
+- Testy: `formats` (C++) zapisuje w czasie testu WebP i AVIF obrócone przez
+  EXIF, z przezroczystością i 12-bitowe, sprawdza rozmiar, kolory na górze i
+  dole, miniaturę oraz komunikat bez wtyczek (`LIBHEIF_PLUGIN_PATH` na pusty
+  katalog w procesie potomnym). HEIC sprawdza się, gdy libheif ma koder HEVC
+  (x265); bez niego jest pomijany z informacją. `tests/test_formats.py` pilnuje,
+  żeby listy rozszerzeń, typy MIME i pakiety się nie rozjechały.
+
 ## 0.16.0 — kopiowanie ścieżki pliku
 
 - „Kopiuj ścieżkę pliku” w menu zdjęcia (prawy przycisk, klawisz Menu,
