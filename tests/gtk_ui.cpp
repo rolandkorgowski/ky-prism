@@ -1865,25 +1865,33 @@ void closeWhileTrashAsked(const QString &work) {
 // Videos: GTK's player on its own page, made only for the first video; the
 // arrows walk photos and videos alike; photo-only actions refuse; leaving
 // the page tears the player down; a file that is not a video never plays.
-// A primary click on the video picture, as its click gesture reports one.
-bool clickPicture(GtkWidget *videoRoot) {
+// A primary click on the video picture, as its click gesture reports one:
+// pressed (the `presses`-th of a series) at (40, 30), released at
+// (`releaseX`, 30). `held`: GTK's "stopped" in between, as it comes when the
+// button is held longer than a double click takes.
+bool clickPicture(GtkWidget *videoRoot, int presses = 1, double releaseX = 40,
+                  bool held = false) {
   GtkWidget *picture = findType(videoRoot, GTK_TYPE_PICTURE);
   if (!picture)
     return false;
   GListModel *controllers = gtk_widget_observe_controllers(picture);
-  bool clicked = false;
-  for (guint i = 0; i < g_list_model_get_n_items(controllers) && !clicked; ++i) {
-    auto *controller = g_list_model_get_item(controllers, i);
-    if (GTK_IS_GESTURE_CLICK(controller)) {
-      g_signal_emit_by_name(controller, "pressed", 1, 40.0, 30.0);
-      g_signal_emit_by_name(controller, "released", 1, 40.0, 30.0);
-      clicked = true;
-    }
+  GObject *gesture = nullptr;
+  for (guint i = 0; i < g_list_model_get_n_items(controllers) && !gesture; ++i) {
+    auto *controller = G_OBJECT(g_list_model_get_item(controllers, i));
+    if (GTK_IS_GESTURE_CLICK(controller))
+      gesture = G_OBJECT(g_object_ref(controller));
     g_object_unref(controller);
   }
   g_object_unref(controllers);
+  if (!gesture)
+    return false;
+  g_signal_emit_by_name(gesture, "pressed", presses, 40.0, 30.0);
+  if (held)
+    g_signal_emit_by_name(gesture, "stopped");
+  g_signal_emit_by_name(gesture, "released", presses, releaseX, 30.0);
+  g_object_unref(gesture);
   pump(30);
-  return clicked;
+  return true;
 }
 void videoScenario(const QString &work) {
   const QString ffmpeg = VideoSource::ffmpeg();
@@ -1951,6 +1959,18 @@ void videoScenario(const QString &work) {
   waitFor([&] { return window.videoView()->playing(); }, "a click on the picture plays");
   check(clickPicture(videoRoot), "another click on the picture");
   waitFor([&] { return !window.videoView()->playing(); }, "another click pauses");
+  // A slow click still counts; a drag and the second press of a double click
+  // do nothing.
+  check(clickPicture(videoRoot, 1, 40, true), "slow click on the picture");
+  waitFor([&] { return window.videoView()->playing(); }, "a slow click plays");
+  check(clickPicture(videoRoot, 1, 140), "drag on the picture");
+  pump(200);
+  check(window.videoView()->playing(), "a drag does nothing");
+  check(clickPicture(videoRoot, 2), "second press of a double click");
+  pump(200);
+  check(window.videoView()->playing(), "the second press of a double click does nothing");
+  check(clickPicture(videoRoot), "click to pause");
+  waitFor([&] { return !window.videoView()->playing(); }, "a click pauses again");
   // Ticking the box saves autoplay; the shown video stays paused and the next
   // opened one starts on its own.
   gtk_check_button_set_active(GTK_CHECK_BUTTON(autoplayBox), TRUE);

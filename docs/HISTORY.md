@@ -16,9 +16,15 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Kliknięcie w obraz: osobny `GtkGestureClick` na samym `GtkPicture`, tylko
   lewy przycisk, działa przy puszczeniu. Pasek i komunikat nie leżą wewnątrz
   obrazu, więc kliknięcie w przycisk, suwak czy pole nie przełącza drugi raz.
-  Przeciągnięcie poza próg, przerwany gest i drugie naciśnięcie podwójnego
-  kliknięcia nic nie robią: podwójne kliknięcie przełącza raz. Gest jest
-  zdejmowany z obrazu przy niszczeniu widoku, bo strona zostaje w oknie.
+  Liczy się pierwsze naciśnięcie serii, puszczone bliżej niż
+  `gtk-dnd-drag-threshold` od miejsca naciśnięcia (w każdej osi, jak w GTK).
+  Przeciągnięcie (także z powrotem), przerwany gest i drugie naciśnięcie
+  podwójnego kliknięcia nic nie robią: podwójne kliknięcie przełącza raz.
+  Sygnał `stopped` nie jest używany: GTK 4.22.4 wysyła go po
+  `gtk-double-click-time` (400 ms) od naciśnięcia także przy wciąż
+  wciśniętym przycisku (`_double_click_timeout_cb`), więc pierwsza wersja,
+  która na nim polegała, gubiła wolne kliknięcia. Gest jest zdejmowany z
+  obrazu przy niszczeniu widoku, bo strona zostaje w oknie.
 - Stabilność: kliknięcie woła te same `play()` i `pause()` co Spacja, a
   trzymana Spacja przełącza już kilkadziesiąt razy na sekundę. Nowy test:
   90 przełączeń co 0–60 ms (w trakcie otwierania, w trakcie odtwarzania i na
@@ -30,8 +36,11 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   rozmiarze, `play()` go uruchamia. Z celowo dopisanym `play()` ten test nie
   przechodzi. `gtk_settings`: domyślnie wyłączone, zapis, inne klucze
   zostają, dowiązanie odrzucone. `gtk_ui`: film czeka, Spacja i kliknięcie
-  przełączają, zaznaczenie pola zapisuje i nie rusza bieżącego filmu,
-  następny startuje sam, akcja `videoAutoplay` zgadza się z polem i plikiem.
+  przełączają; wolne kliknięcie (z `stopped` w środku) też, a przeciągnięcie
+  i drugie naciśnięcie podwójnego nie; zaznaczenie pola zapisuje i nie rusza
+  bieżącego filmu, następny startuje sam, akcja `videoAutoplay` zgadza się z
+  polem i plikiem. Sygnały gestu test wywołuje sam, więc prawdziwej drogi
+  zdarzeń myszy nie sprawdza.
 
 ## 0.18.0 — własny odtwarzacz filmów
 

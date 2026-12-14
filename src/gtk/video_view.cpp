@@ -11,6 +11,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 struct Preflight {
@@ -31,9 +32,10 @@ struct VideoView::Impl {
             *slider = nullptr, *autoplayBox = nullptr;
   GtkEventController *click = nullptr, *pictureClick = nullptr;
   bool autoplay = false, syncing = false;
-  // A press on the picture that is still a click: no drag beyond the
-  // threshold, no cancel, no second press of a double click.
+  // A press on the picture that is still a click: the first press of a
+  // series, not cancelled, never moved beyond the drag threshold.
   bool tapArmed = false;
+  double tapX = 0, tapY = 0;
   VideoPlayer player;
   QString path, error;
   quint64 generation = 0;
@@ -82,6 +84,15 @@ struct VideoView::Impl {
       gtk_picture_set_paintable(GTK_PICTURE(picture), nullptr);
     }
     pool.waitForDone();
+  }
+  // GTK's own measure of a click: less than gtk-dnd-drag-threshold from the
+  // press on both axes.
+  bool nearTap(double x, double y) const {
+    int threshold = 8;
+    if (picture)
+      g_object_get(gtk_widget_get_settings(picture), "gtk-dnd-drag-threshold",
+                   &threshold, nullptr);
+    return std::abs(x - tapX) < threshold && std::abs(y - tapY) < threshold;
   }
   void say(const QString &text) {
     if (q->status)
@@ -343,21 +354,31 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
   d->click = GTK_EVENT_CONTROLLER(click);
   gtk_widget_add_controller(d->root, d->click);
   // A click on the picture itself (not on the bar or the notice, which are
-  // not inside it) plays or pauses, like Space. Only on release of a single
-  // primary click: a drag, a cancelled press or the second press of a double
-  // click does nothing, so a double click toggles once.
+  // not inside it) plays or pauses, like Space. Decided on release: the first
+  // press of a series, released near where it went down. A drag, a cancelled
+  // press or the second press of a double click does nothing, so a double
+  // click toggles once. GTK's "stopped" is not used: it also comes
+  // gtk-double-click-time after the press while the button is still held,
+  // and a slow click must still count.
   auto *tap = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(tap), GDK_BUTTON_PRIMARY);
   Gx::connect(
       tap, "pressed",
-      +[](GtkGestureClick *, int presses, double, double, gpointer data) {
-        static_cast<Impl *>(data)->tapArmed = presses == 1;
+      +[](GtkGestureClick *, int presses, double x, double y, gpointer data) {
+        auto *impl = static_cast<Impl *>(data);
+        impl->tapArmed = presses == 1;
+        impl->tapX = x;
+        impl->tapY = y;
       },
       d.get());
   Gx::connect(
-      tap, "stopped",
-      +[](GtkGestureClick *, gpointer data) {
-        static_cast<Impl *>(data)->tapArmed = false;
+      tap, "update",
+      +[](GtkGesture *gesture, GdkEventSequence *sequence, gpointer data) {
+        auto *impl = static_cast<Impl *>(data);
+        double x = 0, y = 0;
+        if (impl->tapArmed && gtk_gesture_get_point(gesture, sequence, &x, &y) &&
+            !impl->nearTap(x, y))
+          impl->tapArmed = false; // a drag, even if it comes back
       },
       d.get());
   Gx::connect(
@@ -368,10 +389,9 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
       d.get());
   Gx::connect(
       tap, "released",
-      +[](GtkGestureClick *, int presses, double, double, gpointer data) {
+      +[](GtkGestureClick *, int, double x, double y, gpointer data) {
         auto *impl = static_cast<Impl *>(data);
-        const bool click = impl->tapArmed && presses == 1;
-        impl->tapArmed = false;
+        const bool click = std::exchange(impl->tapArmed, false) && impl->nearTap(x, y);
         if (click)
           impl->q->togglePlay();
       },
