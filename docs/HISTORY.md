@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.17 — własny odtwarzacz filmów
+## 0.18.0 — własny odtwarzacz filmów
 
 - Zgłoszenie: przeglądarka zawiesiła się i zamknęła (dwa razy) przy
   przeglądaniu filmów. W chwili zamknięcia proces miał 17 wątków
@@ -174,7 +174,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   pakietach). Bez nich ky-prism się buduje, a strona filmu proponuje inny
   program.
 
-## Po 0.17 — podgląd filmów (etap 1)
+## 0.18.0 — podgląd filmów (etap 1)
 
 - Filmy obok zdjęć: MP4, M4V, MOV, MPEG/MPG, MKV, WebM, AVI, WMV i 3GP.
   Jedna lista typów (`src/media_types.h`) zastępuje listy powielone w

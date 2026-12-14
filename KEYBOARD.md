@@ -198,7 +198,7 @@ i w menu pliku w bibliotece: do schowka trafia sam tekst pełnej ścieżki.
 0.17: biblioteka i strzałki ← / → obejmują też WebP, HEIC/HEIF i AVIF;
 pionowe JPEG z iPhone'a otwierają się bez czarnego ekranu.
 
-Po 0.17 (filmy): ← / → przełączają zdjęcia i filmy w jednym ciągu. Na filmie:
+0.18 (filmy): ← / → przełączają zdjęcia i filmy w jednym ciągu. Na filmie:
 Spacja lub K — odtwarzaj / pauza, Shift+← / → — 5 s do tyłu / do przodu,
 Ctrl+Shift+← / → — 30 s, M — wycisz, Delete — do kosza (po potwierdzeniu).
 Zoom, kopiowanie obrazu, druk, porównanie i ulubione działają tylko dla zdjęć.
