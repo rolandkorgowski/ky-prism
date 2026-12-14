@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.18 — autoodtwarzanie filmów
+## 0.19.0 — autoodtwarzanie filmów
 
 - Prośba: filmy nie mają startować same. Teraz otwarty film czeka na
   pierwszej klatce: potok w stanie PAUSED pokazuje klatkę z prerollu. Film
