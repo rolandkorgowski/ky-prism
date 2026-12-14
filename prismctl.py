@@ -90,7 +90,8 @@ def _appearance(data):
         raise ValueError('nieprawidłowe krycie interfejsu')
     kept = {'ui_opacity_percent': percent}
     for key, problem in (('smooth_zoom', 'nieprawidłowe ustawienie wygładzania'),
-                         ('video_preview', 'nieprawidłowe ustawienie podglądu filmów')):
+                         ('video_preview', 'nieprawidłowe ustawienie podglądu filmów'),
+                         ('video_autoplay', 'nieprawidłowe ustawienie autoodtwarzania filmów')):
         flag = value.get(key)
         if flag is not None:
             if type(flag) is not bool:
@@ -104,7 +105,7 @@ SETTINGS = [
     ('data/favorites.json', 'ulubione zdjęcia', lambda: data_home() / 'omarchy-prism/favorites.json', _favorites, 8 << 20),
     ('data/bookmarks.json', 'zakładki katalogów', lambda: data_home() / 'omarchy-prism/bookmarks.json', _bookmarks, 128 << 10),
     ('data/language.json', 'język interfejsu', lambda: data_home() / 'omarchy-prism/language.json', _language, 4 << 10),
-    ('config/appearance.json', 'krycie interfejsu, wygładzanie i podgląd filmów', lambda: config_home() / 'ky-prism/appearance.json', _appearance, 4 << 10),
+    ('config/appearance.json', 'krycie interfejsu, wygładzanie, podgląd i autoodtwarzanie filmów', lambda: config_home() / 'ky-prism/appearance.json', _appearance, 4 << 10),
 ]
 # Older exports kept the same files in ky-prism/user-data/.
 LEGACY_NAMES = {'favorites.json': 'data/favorites.json', 'bookmarks.json': 'data/bookmarks.json',

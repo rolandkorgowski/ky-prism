@@ -23,6 +23,10 @@ bool saveSmoothZoom(const QString &file, bool enabled);
 // photos only and never starts ffmpeg or GStreamer.
 bool storedVideoPreview(const QString &file);
 bool saveVideoPreview(const QString &file, bool enabled);
+// Autoplay: off by default, an opened video waits on its first frame for
+// Space or a click on the picture.
+bool storedVideoAutoplay(const QString &file);
+bool saveVideoAutoplay(const QString &file, bool enabled);
 // Chrome alpha (0.0–1.0) used by the stylesheet for a 0–100 percent value.
 double alphaFor(int percent);
 } // namespace PrismSettings

@@ -63,4 +63,10 @@ bool storedVideoPreview(const QString &file) {
 bool saveVideoPreview(const QString &file, bool enabled) {
   return saveKey(file, "video_preview", enabled);
 }
+bool storedVideoAutoplay(const QString &file) {
+  return readAppearance(file).value("video_autoplay").toBool(false);
+}
+bool saveVideoAutoplay(const QString &file, bool enabled) {
+  return saveKey(file, "video_autoplay", enabled);
+}
 } // namespace PrismSettings

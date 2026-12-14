@@ -3,6 +3,36 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.18 — autoodtwarzanie filmów
+
+- Prośba: filmy nie mają startować same. Teraz otwarty film czeka na
+  pierwszej klatce: potok w stanie PAUSED pokazuje klatkę z prerollu. Film
+  rusza Spacją, K, przyciskiem ▶ albo kliknięciem w obraz.
+- Pole „Autoodtwarzanie” na pasku odtwarzacza, obok głośnika, domyślnie
+  puste. Zaznaczone: następny otwarty film zaczyna się sam; bieżący zostaje,
+  jak jest. Zapis w `appearance.json` (klucz `video_autoplay`, domyślnie
+  `false`), objęty kopią ustawień w `prismctl.py`. Pole nie bierze
+  klawiatury, więc strzałki i Spacja działają jak dotąd.
+- Kliknięcie w obraz: osobny `GtkGestureClick` na samym `GtkPicture`, tylko
+  lewy przycisk, działa przy puszczeniu. Pasek i komunikat nie leżą wewnątrz
+  obrazu, więc kliknięcie w przycisk, suwak czy pole nie przełącza drugi raz.
+  Przeciągnięcie poza próg, przerwany gest i drugie naciśnięcie podwójnego
+  kliknięcia nic nie robią: podwójne kliknięcie przełącza raz. Gest jest
+  zdejmowany z obrazu przy niszczeniu widoku, bo strona zostaje w oknie.
+- Stabilność: kliknięcie woła te same `play()` i `pause()` co Spacja, a
+  trzymana Spacja przełącza już kilkadziesiąt razy na sekundę. Nowy test:
+  90 przełączeń co 0–60 ms (w trakcie otwierania, w trakcie odtwarzania i na
+  końcu, gdzie `play()` przewija na początek) bez błędu; potem pauza trzyma
+  klatkę, a odtwarzanie idzie dalej. Przechodzi na ścieżce CUDA i na
+  procesorze.
+- Testy: `video_player` sprawdza film otwarty bez `play()`: pierwsza klatka
+  dopasowana do okna, po powiększeniu okna ta sama klatka w pełnym
+  rozmiarze, `play()` go uruchamia. Z celowo dopisanym `play()` ten test nie
+  przechodzi. `gtk_settings`: domyślnie wyłączone, zapis, inne klucze
+  zostają, dowiązanie odrzucone. `gtk_ui`: film czeka, Spacja i kliknięcie
+  przełączają, zaznaczenie pola zapisuje i nie rusza bieżącego filmu,
+  następny startuje sam, akcja `videoAutoplay` zgadza się z polem i plikiem.
+
 ## 0.18.0 — własny odtwarzacz filmów
 
 - Zgłoszenie: przeglądarka zawiesiła się i zamknęła (dwa razy) przy

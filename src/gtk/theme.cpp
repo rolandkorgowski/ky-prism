@@ -335,6 +335,10 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-video-controls button { color: #f0f0f0; background: none; border: none; box-shadow: none; min-width: 30px; min-height: 30px; }
 .prism-video-controls button:hover { background-color: rgba(255, 255, 255, 0.12); }
 .prism-video-time { color: #f0f0f0; font-feature-settings: "tnum"; margin: 0 4px; }
+.prism-video-controls checkbutton { color: #f0f0f0; margin: 0 2px 0 6px; }
+.prism-video-controls checkbutton label { color: #f0f0f0; }
+.prism-video-controls check { border: 1px solid rgba(255, 255, 255, 0.75); background-image: none; background-color: rgba(255, 255, 255, 0.08); }
+.prism-video-controls check:checked { border-color: ACCENT; background-image: none; background-color: ACCENT; color: ONACCENT; }
 .prism-hello { font-size: 1.55em; font-weight: 600; }
 .prism-exif { border-left: 1px solid EDGE; }
 .prism-exif textview, .prism-exif textview text { background: none; color: FG; }

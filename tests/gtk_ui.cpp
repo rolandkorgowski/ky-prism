@@ -1865,6 +1865,26 @@ void closeWhileTrashAsked(const QString &work) {
 // Videos: GTK's player on its own page, made only for the first video; the
 // arrows walk photos and videos alike; photo-only actions refuse; leaving
 // the page tears the player down; a file that is not a video never plays.
+// A primary click on the video picture, as its click gesture reports one.
+bool clickPicture(GtkWidget *videoRoot) {
+  GtkWidget *picture = findType(videoRoot, GTK_TYPE_PICTURE);
+  if (!picture)
+    return false;
+  GListModel *controllers = gtk_widget_observe_controllers(picture);
+  bool clicked = false;
+  for (guint i = 0; i < g_list_model_get_n_items(controllers) && !clicked; ++i) {
+    auto *controller = g_list_model_get_item(controllers, i);
+    if (GTK_IS_GESTURE_CLICK(controller)) {
+      g_signal_emit_by_name(controller, "pressed", 1, 40.0, 30.0);
+      g_signal_emit_by_name(controller, "released", 1, 40.0, 30.0);
+      clicked = true;
+    }
+    g_object_unref(controller);
+  }
+  g_object_unref(controllers);
+  pump(30);
+  return clicked;
+}
 void videoScenario(const QString &work) {
   const QString ffmpeg = VideoSource::ffmpeg();
   if (ffmpeg.isEmpty() || VideoSource::ffprobe().isEmpty()) {
@@ -1901,7 +1921,16 @@ void videoScenario(const QString &work) {
                        window.videoView()->loaded(); },
           "video opened by the arrow");
   check(window.currentPhoto() == dir + "/b.mp4", "video is the current file");
-  waitFor([&] { return window.videoView()->playing(); }, "video plays");
+  // Autoplay is off by default: the video waits on its first frame and the
+  // box next to the volume button is clear.
+  auto *videoRoot = window.videoView()->widget();
+  auto *autoplayBox = findType(videoRoot, GTK_TYPE_CHECK_BUTTON);
+  check(autoplayBox && !gtk_check_button_get_active(GTK_CHECK_BUTTON(autoplayBox)) &&
+            !window.videoView()->autoplay() &&
+            !PrismSettings::storedVideoAutoplay(PrismSettings::appearanceFile()),
+        "autoplay off by default");
+  pump(500);
+  check(!window.videoView()->playing(), "without autoplay the video waits");
   for (const char *action : {"copyImage", "print", "compare", "zoomIn", "fit",
                              "heart"})
     check(!window.trigger(action) &&
@@ -1914,7 +1943,23 @@ void videoScenario(const QString &work) {
   window.trigger("exif");
   auto *player = window.videoView()->focusWidget();
   check(boundKey(player, GDK_KEY_space), "Space bound on the player");
+  waitFor([&] { return window.videoView()->playing(); }, "Space plays");
+  check(boundKey(player, GDK_KEY_space), "Space again");
   waitFor([&] { return !window.videoView()->playing(); }, "Space pauses");
+  // A click on the picture plays and pauses as well.
+  check(clickPicture(videoRoot), "click on the picture");
+  waitFor([&] { return window.videoView()->playing(); }, "a click on the picture plays");
+  check(clickPicture(videoRoot), "another click on the picture");
+  waitFor([&] { return !window.videoView()->playing(); }, "another click pauses");
+  // Ticking the box saves autoplay; the shown video stays paused and the next
+  // opened one starts on its own.
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(autoplayBox), TRUE);
+  check(window.videoView()->autoplay() &&
+            PrismSettings::storedVideoAutoplay(PrismSettings::appearanceFile()) &&
+            window.statusText().startsWith("Autoodtwarzanie filmów: włączone"),
+        "autoplay ticked and saved");
+  pump(300);
+  check(!window.videoView()->playing(), "ticking autoplay leaves the shown video paused");
   check(boundKey(player, GDK_KEY_Right, GDK_SHIFT_MASK), "Shift+Right seeks");
   check(boundKey(player, GDK_KEY_Right), "Right arrow on the player");
   waitFor([&] { return !window.videoVisible() &&
@@ -1925,6 +1970,12 @@ void videoScenario(const QString &work) {
   window.trigger("previous");
   waitFor([&] { return window.videoVisible() && window.videoView()->loaded(); },
           "back to the video");
+  waitFor([&] { return window.videoView()->playing(); },
+          "with autoplay the video starts on its own");
+  check(window.trigger("videoAutoplay") && !window.videoView()->autoplay() &&
+            !gtk_check_button_get_active(GTK_CHECK_BUTTON(autoplayBox)) &&
+            !PrismSettings::storedVideoAutoplay(PrismSettings::appearanceFile()),
+        "autoplay off again: the action, the box and the file agree");
   window.showComparison(dir + "/c.jpg");
   check(!window.compareVisible(), "no comparison next to a video");
   window.open(dir + "/d.mp4");

@@ -145,6 +145,20 @@ struct PrismWindow::Impl : QObject {
     setStatus(enabled ? "Wygładzanie pikseli w powiększeniu: włączone."
                       : "Ostre piksele w powiększeniu (domyślne).");
   }
+  // Autoplay of videos: off by default (a video waits on its first frame for
+  // Space or a click). The box sits next to the player's volume button and
+  // applies to the next opened video. Saved in appearance.json.
+  bool videoAutoplay =
+      PrismSettings::storedVideoAutoplay(PrismSettings::appearanceFile());
+  void setVideoAutoplay(bool enabled) {
+    videoAutoplay = enabled;
+    if (videoView)
+      videoView->setAutoplay(enabled);
+    PrismSettings::saveVideoAutoplay(PrismSettings::appearanceFile(), enabled);
+    setStatus(enabled
+                  ? "Autoodtwarzanie filmów: włączone — następny film zacznie się sam."
+                  : "Autoodtwarzanie filmów: wyłączone — film rusza Spacją lub kliknięciem.");
+  }
   GtkWidget *videoToggle = nullptr;
   // Off: photos only, as before videos existed — the library and the arrows
   // pass videos over, a shown video closes and nothing starts ffmpeg or
@@ -295,6 +309,11 @@ struct PrismWindow::Impl : QObject {
         return;
       leftMetadata = text;
       Ui::metadata(exifText, text);
+    };
+    videoView->setAutoplay(videoAutoplay);
+    videoView->autoplayChanged = [this](bool enabled) {
+      if (!isShuttingDown)
+        setVideoAutoplay(enabled);
     };
     gtk_stack_add_named(GTK_STACK(stage), videoView->widget(), "video");
     // Capture phase: the player's own controls never take the arrows, so
@@ -2116,6 +2135,7 @@ struct PrismWindow::Impl : QObject {
     a["videoPreview"] = [this] {
       setVideoPreview(!MediaTypes::videosEnabled());
     };
+    a["videoAutoplay"] = [this] { setVideoAutoplay(!videoAutoplay); };
     a["photoMenu"] = [this] { showPhotoMenuFromKeyboard(); };
     a["duplicates"] = [this] { showFileDialog(true); };
     a["trashPhoto"] = [this] { trashPhoto(); };

@@ -683,6 +683,10 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Podgląd filmów jest wyłączony — włącz go w oknie Wygląd (Ctrl+Alt+O)."),QString::fromUtf8("Video preview is off — turn it on in the Appearance window (Ctrl+Alt+O).")},
     {QString::fromUtf8("Filmy"),QString::fromUtf8("Videos")},
     {QString::fromUtf8("Podgląd filmów"),QString::fromUtf8("Video preview")},
+    {QString::fromUtf8("Autoodtwarzanie"),QString::fromUtf8("Autoplay")},
+    {QString::fromUtf8("Następny otwarty film zacznie się sam"),QString::fromUtf8("The next video you open starts on its own")},
+    {QString::fromUtf8("Autoodtwarzanie filmów: włączone — następny film zacznie się sam."),QString::fromUtf8("Video autoplay: on — the next video starts on its own.")},
+    {QString::fromUtf8("Autoodtwarzanie filmów: wyłączone — film rusza Spacją lub kliknięciem."),QString::fromUtf8("Video autoplay: off — a video starts with Space or a click.")},
     {QString::fromUtf8("Włączone (domyślnie): filmy są w bibliotece i przy\nstrzałkach, z miniaturą i czasem, i grają w oknie.\nWyłączone: tylko zdjęcia; program nie uruchamia\nffmpeg ani GStreamera."),QString::fromUtf8("On (default): videos are in the library and on the\narrows, with a thumbnail and duration, and play in the window.\nOff: photos only; the program never starts\nffmpeg or GStreamer.")},
   };
   return data;

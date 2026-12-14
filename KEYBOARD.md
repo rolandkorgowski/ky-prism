@@ -204,3 +204,7 @@ Ctrl+Shift+← / → — 30 s, M — wycisz, Delete — do kosza (po potwierdzen
 Zoom, kopiowanie obrazu, druk, porównanie i ulubione działają tylko dla zdjęć.
 Podgląd filmów można wyłączyć w okienku Wygląd (`Ctrl+Alt+O`, przełącznik
 „Podgląd filmów”, domyślnie włączony): wtedy program pokazuje tylko zdjęcia.
+
+Po 0.18: film nie startuje sam, tylko czeka na pierwszej klatce. Spacja, K
+albo kliknięcie w obraz odtwarza go, kolejne pauzuje. Pole „Autoodtwarzanie”
+obok głośnika (domyślnie puste) sprawia, że następne filmy startują same.

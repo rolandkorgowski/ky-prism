@@ -471,6 +471,76 @@ int main() {
     check(pump(3000, [&] { return watch.position > 2300000; }),
           "moving: plays on after the seek");
   }
+  { // Autoplay off (the default in the window): opened without play(), the
+    // video waits on its first frame; a larger picture shows that frame again,
+    // sharp, and play() starts it.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.setViewSize(320, 320);
+    player.open(moving, options);
+    check(pump(15000, [&] { return watch.prepared && watch.frames > 0; }),
+          "no autoplay: prepared with the first frame");
+    pump(500);
+    const auto [fw, fh] = fitted(640, 360, 320, 320);
+    check(!player.playing() && watch.frames <= 2 && watch.position <= 50000,
+          QString("no autoplay: still on the first frame (%1 frames, at %2 µs)")
+              .arg(watch.frames)
+              .arg(watch.position));
+    check(watch.last && gdk_texture_get_width(watch.last) == fw &&
+              gdk_texture_get_height(watch.last) == fh,
+          QString("no autoplay: first frame fitted to %1×%2").arg(fw).arg(fh));
+    player.setViewSize(0, 0);
+    check(pump(3000, [&] { return watch.last && gdk_texture_get_width(watch.last) == 640; }),
+          "no autoplay: a larger picture shows the first frame at 640×360");
+    check(!player.playing() && watch.position <= 50000,
+          "no autoplay: still paused at the start");
+    player.play();
+    check(pump(3000, [&] { return watch.position > 500000; }),
+          "no autoplay: play() starts it");
+  }
+  { // Quick clicks on the picture (or a held Space): play and pause many times
+    // in a row, 0–60 ms apart, while the video opens, while it plays and at
+    // its end (where play() seeks back to the start). The video never stops
+    // with an error and plays normally afterwards.
+    std::mt19937 random(11);
+    VideoPlayer player;
+    Watch watch(player);
+    auto toggles = [&](int count) {
+      for (int i = 0; i < count && watch.error.isEmpty(); ++i) {
+        if (player.playing())
+          player.pause();
+        else
+          player.play();
+        pump(int(random() % 61));
+      }
+    };
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.open(moving, options);
+    toggles(15); // before the first frame
+    check(pump(15000, [&] { return watch.prepared && watch.frames > 0; }) &&
+              watch.error.isEmpty(),
+          "quick toggles while opening: prepared, no error (" + watch.error + ")");
+    toggles(60);
+    check(watch.error.isEmpty(), "quick toggles while playing: no error (" + watch.error + ")");
+    player.seek(3700000);
+    player.play();
+    check(pump(5000, [&] { return player.isEnded(); }), "quick toggles: played to the end");
+    toggles(15);
+    check(watch.error.isEmpty(), "quick toggles at the end: no error (" + watch.error + ")");
+    player.pause();
+    pump(300);
+    const qint64 at = watch.position;
+    pump(400);
+    check(!player.playing() && watch.position == at,
+          QString("quick toggles: paused stays paused (%1 → %2 µs)").arg(at).arg(watch.position));
+    watch.frames = 0;
+    player.play();
+    check(pump(5000, [&] { return watch.frames > 5; }) && watch.error.isEmpty(),
+          "quick toggles: plays normally afterwards");
+  }
   { // The picture's size changes: the frames follow it, never larger than
     // the video itself, and a paused video shows its frame again, sharp, when
     // the picture grows. Many quick changes never stop the video.

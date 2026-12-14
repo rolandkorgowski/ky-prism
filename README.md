@@ -241,10 +241,13 @@ To see what is missing without installing anything:
   converts their colours on the GPU, and a small bar under the picture
   plays, pauses, seeks and mutes. Thumbnails come from
   `ffmpeg` run as a separate, time- and memory-limited process, so a broken
-  or hostile file can at most stay without a thumbnail. Space plays/pauses,
-  Shift+← / → seek 5 s, M mutes. Video preview is on by default and can be
-  switched off in the Appearance panel (`Ctrl+Alt+O`): ky-prism then shows
-  photos only and never starts ffmpeg or GStreamer.
+  or hostile file can at most stay without a thumbnail. A video waits on
+  its first frame: Space or a click on the picture plays/pauses it, and an
+  "Autoplay" box next to the volume button (off by default) starts the next
+  videos on their own. Shift+← / → seek 5 s, M mutes. Video preview is on
+  by default and can be switched off in the Appearance panel
+  (`Ctrl+Alt+O`): ky-prism then shows photos only and never starts ffmpeg
+  or GStreamer.
 - Mouse: the wheel zooms; a horizontal wheel (e.g. the thumb wheel of a
   Logitech MX Master) or a sideways touchpad swipe moves an enlarged photo
   left and right; the side buttons go back / forward through the folder

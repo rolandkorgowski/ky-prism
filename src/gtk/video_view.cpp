@@ -28,8 +28,12 @@ struct VideoView::Impl {
   GtkWidget *root = nullptr, *picture = nullptr, *notice = nullptr,
             *noticeText = nullptr, *external = nullptr, *controls = nullptr,
             *playButton = nullptr, *muteButton = nullptr, *timeLabel = nullptr,
-            *slider = nullptr;
-  GtkEventController *click = nullptr;
+            *slider = nullptr, *autoplayBox = nullptr;
+  GtkEventController *click = nullptr, *pictureClick = nullptr;
+  bool autoplay = false, syncing = false;
+  // A press on the picture that is still a click: no drag beyond the
+  // threshold, no cancel, no second press of a double click.
+  bool tapArmed = false;
   VideoPlayer player;
   QString path, error;
   quint64 generation = 0;
@@ -72,6 +76,7 @@ struct VideoView::Impl {
       g_object_remove_weak_pointer(G_OBJECT(root),
                                    reinterpret_cast<gpointer *>(&root));
       gtk_widget_remove_controller(root, click);
+      gtk_widget_remove_controller(picture, pictureClick);
       gtk_overlay_remove_overlay(GTK_OVERLAY(root), notice);
       gtk_overlay_remove_overlay(GTK_OVERLAY(root), controls);
       gtk_picture_set_paintable(GTK_PICTURE(picture), nullptr);
@@ -146,7 +151,9 @@ struct VideoView::Impl {
       say(error);
       return;
     }
-    player.play();
+    // Without autoplay the paused pipeline shows the first frame.
+    if (autoplay)
+      player.play();
     showNotice({}, false);
     showControls();
   }
@@ -303,7 +310,20 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
       d.get());
   d->muteButton = Ui::button("volume", {}, "Wycisz / włącz dźwięk • M",
                              [this] { toggleMute(); });
-  for (auto *widget : {d->playButton, d->slider, d->muteButton}) {
+  // Off by default; the window loads and saves the choice.
+  d->autoplayBox = gtk_check_button_new();
+  gtk_check_button_set_child(GTK_CHECK_BUTTON(d->autoplayBox),
+                             Ui::label("Autoodtwarzanie"));
+  Ui::tip(d->autoplayBox, "Następny otwarty film zacznie się sam");
+  Gx::on(d->autoplayBox, "toggled", [this] {
+    if (d->syncing)
+      return;
+    d->autoplay = gtk_check_button_get_active(GTK_CHECK_BUTTON(d->autoplayBox));
+    if (autoplayChanged)
+      autoplayChanged(d->autoplay);
+  });
+  for (auto *widget :
+       {d->playButton, d->slider, d->muteButton, d->autoplayBox}) {
     gtk_widget_set_focusable(widget, FALSE);
     gtk_widget_set_focus_on_click(widget, FALSE);
   }
@@ -311,6 +331,7 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
   gtk_box_append(GTK_BOX(d->controls), d->timeLabel);
   gtk_box_append(GTK_BOX(d->controls), d->slider);
   gtk_box_append(GTK_BOX(d->controls), d->muteButton);
+  gtk_box_append(GTK_BOX(d->controls), d->autoplayBox);
   gtk_widget_set_visible(d->controls, FALSE);
   gtk_overlay_add_overlay(GTK_OVERLAY(d->root), d->controls);
 
@@ -321,6 +342,42 @@ VideoView::VideoView(GtkWindow *window) : d(new Impl(this, window)) {
   Gx::on(click, "pressed", [this] { gtk_widget_grab_focus(d->root); });
   d->click = GTK_EVENT_CONTROLLER(click);
   gtk_widget_add_controller(d->root, d->click);
+  // A click on the picture itself (not on the bar or the notice, which are
+  // not inside it) plays or pauses, like Space. Only on release of a single
+  // primary click: a drag, a cancelled press or the second press of a double
+  // click does nothing, so a double click toggles once.
+  auto *tap = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(tap), GDK_BUTTON_PRIMARY);
+  Gx::connect(
+      tap, "pressed",
+      +[](GtkGestureClick *, int presses, double, double, gpointer data) {
+        static_cast<Impl *>(data)->tapArmed = presses == 1;
+      },
+      d.get());
+  Gx::connect(
+      tap, "stopped",
+      +[](GtkGestureClick *, gpointer data) {
+        static_cast<Impl *>(data)->tapArmed = false;
+      },
+      d.get());
+  Gx::connect(
+      tap, "cancel",
+      +[](GtkGesture *, GdkEventSequence *, gpointer data) {
+        static_cast<Impl *>(data)->tapArmed = false;
+      },
+      d.get());
+  Gx::connect(
+      tap, "released",
+      +[](GtkGestureClick *, int presses, double, double, gpointer data) {
+        auto *impl = static_cast<Impl *>(data);
+        const bool click = impl->tapArmed && presses == 1;
+        impl->tapArmed = false;
+        if (click)
+          impl->q->togglePlay();
+      },
+      d.get());
+  d->pictureClick = GTK_EVENT_CONTROLLER(tap);
+  gtk_widget_add_controller(d->picture, d->pictureClick);
   // Destroyed with the window first (no explicit stop): forget the widgets.
   g_object_add_weak_pointer(G_OBJECT(d->root),
                             reinterpret_cast<gpointer *>(&d->root));
@@ -364,6 +421,15 @@ void VideoView::toggleMute() {
   d->player.setMuted(!d->player.muted());
   d->showProgress();
 }
+void VideoView::setAutoplay(bool enabled) {
+  d->autoplay = enabled;
+  if (!d->root)
+    return;
+  d->syncing = true;
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(d->autoplayBox), enabled);
+  d->syncing = false;
+}
+bool VideoView::autoplay() const { return d->autoplay; }
 QString VideoView::path() const { return d->path; }
 bool VideoView::playing() const { return d->player.playing(); }
 bool VideoView::loaded() const { return d->player.isOpen(); }
