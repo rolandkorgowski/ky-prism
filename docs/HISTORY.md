@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.19.1 — migający czas filmów w dużych folderach
+## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał
   kilkadziesiąt razy na sekundę między „0:06 • 64.9 MiB” a „64.9 MiB”.
