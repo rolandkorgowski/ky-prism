@@ -402,18 +402,19 @@ void solid(const QString &file, int w, int h, std::vector<double> rgb) {
                    vips::VImage::option()->set("Q", 95));
 }
 bool near(int a, int b, int tolerance) { return std::abs(a - b) <= tolerance; }
-// Cells a grid keeps bound, and the columns it lays them out in (distinct
-// left edges).
+// Cells a grid keeps bound (every child), and the columns it lays them out
+// in: distinct left edges of the children that have a place (an unplaced
+// child reports x = 0 and would count as one more column).
 int gridColumns(GtkWidget *grid, int *cells) {
   QSet<int> lefts;
   int count = 0;
   for (auto *c = gtk_widget_get_first_child(grid); c;
        c = gtk_widget_get_next_sibling(c)) {
-    graphene_rect_t r;
-    if (!gtk_widget_compute_bounds(c, grid, &r))
-      continue;
     ++count;
-    lefts.insert(int(std::lround(r.origin.x)));
+    graphene_rect_t r;
+    if (gtk_widget_get_width(c) > 0 && gtk_widget_get_child_visible(c) &&
+        gtk_widget_compute_bounds(c, grid, &r))
+      lefts.insert(int(std::lround(r.origin.x)));
   }
   *cells = count;
   return int(lefts.size());

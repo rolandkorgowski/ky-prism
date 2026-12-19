@@ -16,9 +16,13 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   i znów wysyłał `changed`. Komórka przy braku zostawiała obraz, ale czas
   filmu ustawiała na nieznany, stąd miganie. Przy okazji powstawały wciąż
   nowe tekstury i ich przesyłanie do GPU.
-- Odtworzenie bez okna: program na tym folderze, 224 komórki przy budżecie
-  128 MiB — 11 utraconych czasów i 1 216 zadań w 12 s (1 094 odczyty z dysku);
-  przy 1 GiB i 224 komórkach — 0.
+- Odtworzenie bez okna (program pytający pamięć jak biblioteka, na tym
+  folderze):
+  - 224 komórki, budżet 128 MiB: 11 utraconych czasów i 1 216 zadań w 12 s;
+  - 224 komórki, 1 GiB: 0 (zbiór mieści się w pamięci);
+  - 1 537 komórek (tyle wiąże GTK przy 48 kolumnach), prawdziwy budżet 1 GiB,
+    5 minut: pamięć zapełniona po około 52 s (1 048 071 KiB), potem 49 262
+    utracone czasy i 192 751 zadań (190 631 odczytów z dysku).
 - Poprawka 1 (silnik): `ThumbnailSlot` przechowuje obraz, czas i to, czy
   miniatura jest ostateczna (`request(…, &complete)`). Komórka z ostateczną
   miniaturą przestaje pytać, a brak w pamięci nigdy nie cofa znanego czasu.
@@ -32,9 +36,11 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   - `thumbnails`: 160 zdjęć i 4 filmy przy budżecie 128 MiB; komórki się
     uspokajają, a 40 kolejnych przejść nie uruchamia żadnego zadania. Ze
     starym zachowaniem test kończy się błędem „never settled”;
-  - `gtk_ui`: folder z 501 zdjęciami — 3 kolumny, limit 4, 129 komórek; po
-    poszerzeniu panelu 7 kolumn, limit 9, 289 komórek; limit nigdy nie zwęża
-    układu.
+  - `gtk_ui`: folder z 501 zdjęciami — 2 kolumny, limit 4, 129 związanych
+    komórek; po poszerzeniu panelu o 520 px 6 kolumn, limit 9, 289 komórek;
+    limit nie zwęża układu (komórka ma co najmniej 104 px). Pierwsza wersja
+    testu liczyła o jedną kolumnę za dużo (3 i 7), bo uwzględniała komórki
+    bez miejsca w układzie; teraz liczy tylko ułożone.
 
 ## 0.19.1 — kompilacja z GCC 16 (Arch/Omarchy)
 
