@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.19 — kompilacja z GCC 16 (Arch/Omarchy)
+## 0.19.1 — kompilacja z GCC 16 (Arch/Omarchy)
 
 - Zgłoszenie: na świeżym Omarchy `./run.sh install` przerywał kompilację
   testu `raster_source`: `qendian.h: error: array subscript 1 is outside
