@@ -62,9 +62,10 @@ public:
   QImage request(const QFileInfo &, int edge);
   // Same request for callers that already hold the directory entry's size
   // and modification time: no extra stat() on the interface thread.
-  // Videos also report their duration (ms, -1 until known).
+  // Videos also report their duration (ms, -1 until known). complete: the
+  // returned image is the final thumbnail; nothing more will be decoded.
   QImage request(const QString &absolutePath, qint64 size, qint64 modifiedMs,
-                 qint64 *durationMs = nullptr);
+                 qint64 *durationMs = nullptr, bool *complete = nullptr);
   void setActive(bool);
   void setPaused(bool);
   void discardRequests();
@@ -84,4 +85,18 @@ public:
 
 Q_SIGNALS:
   void changed();
+};
+// What one library cell shows. GTK keeps cells bound far beyond the visible
+// rows, and together they may need more than the RAM cache holds. A cell
+// that kept asking after its final thumbnail would evict another cell's
+// entry, which reloads from disk and evicts the next one, without end; so a
+// complete slot stops asking, and a miss never takes back a known duration.
+struct ThumbnailSlot {
+  enum Change { Nothing = 0, Image = 1, Duration = 2 };
+  QImage image;
+  qint64 durationMs = -1;
+  bool complete = false;
+  // Asks the cache unless the slot is complete; returns a Change mask.
+  int refresh(ThumbnailCache &, const QString &absolutePath, qint64 size,
+              qint64 modifiedMs);
 };

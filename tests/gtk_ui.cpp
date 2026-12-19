@@ -402,6 +402,22 @@ void solid(const QString &file, int w, int h, std::vector<double> rgb) {
                    vips::VImage::option()->set("Q", 95));
 }
 bool near(int a, int b, int tolerance) { return std::abs(a - b) <= tolerance; }
+// Cells a grid keeps bound, and the columns it lays them out in (distinct
+// left edges).
+int gridColumns(GtkWidget *grid, int *cells) {
+  QSet<int> lefts;
+  int count = 0;
+  for (auto *c = gtk_widget_get_first_child(grid); c;
+       c = gtk_widget_get_next_sibling(c)) {
+    graphene_rect_t r;
+    if (!gtk_widget_compute_bounds(c, grid, &r))
+      continue;
+    ++count;
+    lefts.insert(int(std::lround(r.origin.x)));
+  }
+  *cells = count;
+  return int(lefts.size());
+}
 
 void scenario(const QString &photos, const QString &config,
               const QString &work) {
@@ -908,6 +924,57 @@ void scenario(const QString &photos, const QString &config,
   window.setLibraryMode(true);
   pump(600);
   shot(root, "06-thumbnails");
+  // A crowded folder: GTK keeps max-columns × 30 rows of thumbnail cells
+  // bound, each with its own texture and decode. The cap follows the panel
+  // width (it was 48: about 1500 cells for a few visible columns) and never
+  // narrows the layout, also after the panel widens.
+  {
+    const QString crowd = work + "/crowd";
+    QDir().mkpath(crowd);
+    solid(crowd + "/seed.jpg", 48, 36, {70, 110, 160});
+    for (int i = 0; i < 500; ++i)
+      check(QFile::copy(crowd + "/seed.jpg",
+                        crowd + QString("/c%1.jpg").arg(i, 3, 10, QChar('0'))),
+            "crowd fixture");
+    window.browse(crowd);
+    waitFor([&] { return !library->scanning() && library->count() == 501; },
+            "crowded folder listed");
+    pump(500);
+    auto *grid = library->focusWidget();
+    check(GTK_IS_GRID_VIEW(grid), "thumbnail grid");
+    GtkWidget *split = gtk_widget_get_parent(library->widget());
+    while (split && !(GTK_IS_PANED(split) &&
+                      gtk_orientable_get_orientation(GTK_ORIENTABLE(split)) ==
+                          GTK_ORIENTATION_HORIZONTAL))
+      split = gtk_widget_get_parent(split);
+    check(split, "library beside the photo");
+    const int position = gtk_paned_get_position(GTK_PANED(split));
+    int cells = 0;
+    const int columns = gridColumns(grid, &cells);
+    const guint cap = gtk_grid_view_get_max_columns(GTK_GRID_VIEW(grid));
+    std::printf("crowded library: %d columns, cap %u, %d bound cells\n",
+                columns, cap, cells);
+    check(columns >= 1 && guint(columns) < cap,
+          "the column cap narrows the thumbnail layout");
+    check(cells <= int(cap) * 32 + 1 && cells < 400,
+          "the thumbnail grid binds cells far beyond its columns");
+    gtk_paned_set_position(GTK_PANED(split), position + 520);
+    pump(500);
+    int wideCells = 0;
+    const int wideColumns = gridColumns(grid, &wideCells);
+    const guint wideCap = gtk_grid_view_get_max_columns(GTK_GRID_VIEW(grid));
+    std::printf("widened library: %d columns, cap %u, %d bound cells\n",
+                wideColumns, wideCap, wideCells);
+    check(wideColumns > columns && guint(wideColumns) < wideCap,
+          "a wider library gets more columns, not capped");
+    check(wideCells <= int(wideCap) * 32 + 1,
+          "the wider grid binds within its cap");
+    gtk_paned_set_position(GTK_PANED(split), position);
+    window.browse(photos);
+    waitFor([&] { return !library->scanning() && library->count() == 7; },
+            "photos listed again");
+    pump(300);
+  }
   window.setLibraryMode(false);
 
   // --- tabs ---

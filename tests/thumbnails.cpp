@@ -1,9 +1,13 @@
 #include "thumbnails.h"
 #include "document.h"
 #include "exif_fixture.h"
+#include "media_types.h"
 #include "prefetch.h"
+#include "thumbnail_cache.h"
+#include "video_source.h"
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <iostream>
 static void check(bool b, const char *m) {
@@ -198,9 +202,109 @@ int main(int argc, char **argv) {
       prefetch.prepare(files, {}, 2048);
       prefetch.cancel();
       waitFor([&] { return !prefetch.busy(); });
+      // Library cells bound beyond the RAM budget (GTK keeps max-columns × 30
+      // of them): cells that hold their final thumbnail stop asking, so the
+      // cache settles instead of evicting and reloading entries for ever,
+      // and a video's duration never falls back to unknown.
+      {
+        QTemporaryDir crowd;
+        const auto square = crowd.path() + "/square.jpg";
+        vips::VImage::black(1024, 1024, vips::VImage::option()->set("bands", 3))
+            .new_from_image({90, 140, 60})
+            .copy(vips::VImage::option()->set("interpretation",
+                                              VIPS_INTERPRETATION_sRGB))
+            .jpegsave(square.toUtf8().constData());
+        QStringList crowdFiles;
+        for (int i = 0; i < 160; ++i) {
+          const auto name = crowd.path() + QString("/p%1.jpg").arg(i, 3, 10,
+                                                                   QChar('0'));
+          check(QFile::copy(square, name), "crowd photo copy");
+          crowdFiles.append(name);
+        }
+        int videos = 0;
+        if (VideoSource::available()) {
+          const auto clip = crowd.path() + "/clip.mp4";
+          QProcess encoder;
+          encoder.start(VideoSource::ffmpeg(),
+                        {"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                         "testsrc2=size=160x90:rate=25:duration=2", "-an",
+                         "-pix_fmt", "yuv420p", clip});
+          if (encoder.waitForFinished(20000) && encoder.exitCode() == 0)
+            for (int i = 0; i < 4; ++i) {
+              const auto name = crowd.path() + QString("/p%1v.mp4").arg(i * 40);
+              check(QFile::copy(clip, name), "crowd video copy");
+              crowdFiles.append(name);
+              ++videos;
+            }
+        }
+        crowdFiles.sort();
+        qputenv("PRISM_THUMB_RAM_MIB", "128");
+        ThumbnailCache crowded;
+        qunsetenv("PRISM_THUMB_RAM_MIB");
+        std::vector<ThumbnailSlot> slots(size_t(crowdFiles.size()));
+        std::vector<QFileInfo> infos;
+        for (const auto &name : crowdFiles)
+          infos.emplace_back(name);
+        bool regressed = false;
+        const auto pass = [&] {
+          for (size_t i = 0; i < slots.size(); ++i) {
+            const qint64 before = slots[i].durationMs;
+            slots[i].refresh(crowded, infos[i].absoluteFilePath(),
+                             infos[i].size(),
+                             infos[i].lastModified().toMSecsSinceEpoch());
+            if (before >= 0 && slots[i].durationMs != before)
+              regressed = true;
+          }
+        };
+        QObject::connect(&crowded, &ThumbnailCache::changed, &crowded, pass);
+        crowded.setActive(true);
+        pass();
+        const auto settled = [&] {
+          if (crowded.busy())
+            return false;
+          for (const auto &slot : slots)
+            if (!slot.complete)
+              return false;
+          return true;
+        };
+        QElapsedTimer settle;
+        settle.start();
+        while (!settled() && settle.elapsed() < 30000) {
+          QCoreApplication::processEvents();
+          QThread::msleep(2);
+        }
+        check(settled(), "crowded library thumbnails never settled");
+        qint64 held = 0;
+        for (const auto &slot : slots)
+          held += slot.image.sizeInBytes() / 1024;
+        check(held > crowded.cachedKiB() + 16 * 1024,
+              "crowd test does not exceed the RAM budget");
+        const auto starts = crowded.taskStarts();
+        for (int i = 0; i < 40; ++i) {
+          pass();
+          QCoreApplication::processEvents();
+          QThread::msleep(2);
+        }
+        check(crowded.taskStarts() == starts && !crowded.busy(),
+              "complete library cells kept reloading thumbnails");
+        check(!regressed, "a known video duration was lost");
+        int timed = 0;
+        for (size_t i = 0; i < slots.size(); ++i)
+          if (MediaTypes::isVideo(crowdFiles[int(i)]) &&
+              slots[i].durationMs > 0)
+            ++timed;
+        check(timed == videos, "video durations kept by library cells");
+        crowded.setActive(false);
+        QObject::disconnect(&crowded, &ThumbnailCache::changed, nullptr,
+                            nullptr);
+        std::cout << "crowded library: " << slots.size() << " cells, "
+                  << videos << " videos, " << starts << " jobs, "
+                  << crowded.cachedKiB() / 1024 << " MiB cached of "
+                  << held / 1024 << " MiB shown\n";
+      }
       std::cout << "PASS: bounded thumbnails, EXIF orientation/corruption, "
                    "cancellation, active/paused lifecycle, shared sharp RAM "
-                   "cache, adjacent prefetch\n";
+                   "cache, adjacent prefetch, crowded library cells\n";
     }
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

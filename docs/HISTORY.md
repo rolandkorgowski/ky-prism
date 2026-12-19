@@ -3,6 +3,39 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.19.1 — migający czas filmów w dużych folderach
+
+- Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał
+  kilkadziesiąt razy na sekundę między „0:06 • 64.9 MiB” a „64.9 MiB”.
+  Folder miał 30 011 plików (około 3 000 filmów); zdjęcia nie migały.
+- Przyczyna: siatka miała `max-columns` 48. GTK 4.22 (`gtkgridview.c`) trzyma
+  wtedy związane `max-columns × 30` wierszy, czyli około 1 500 komórek, także
+  gdy widać 5 kolumn. Każda komórka przy każdym sygnale `changed` pytała pamięć
+  miniatur (LRU, do 1 GiB, około 1 400 miniatur 512 px). Przy takim zbiorze
+  LRU wypychało kolejne wpisy w kółko: wpis wracał z dysku, wypychał następny
+  i znów wysyłał `changed`. Komórka przy braku zostawiała obraz, ale czas
+  filmu ustawiała na nieznany, stąd miganie. Przy okazji powstawały wciąż
+  nowe tekstury i ich przesyłanie do GPU.
+- Odtworzenie bez okna: program na tym folderze, 224 komórki przy budżecie
+  128 MiB — 11 utraconych czasów i 1 216 zadań w 12 s (1 094 odczyty z dysku);
+  przy 1 GiB i 224 komórkach — 0.
+- Poprawka 1 (silnik): `ThumbnailSlot` przechowuje obraz, czas i to, czy
+  miniatura jest ostateczna (`request(…, &complete)`). Komórka z ostateczną
+  miniaturą przestaje pytać, a brak w pamięci nigdy nie cofa znanego czasu.
+  Pętla kończy się przy każdym budżecie.
+- Poprawka 2 (GTK): limit kolumn idzie za szerokością panelu (`fitColumns`:
+  szerokość / 104 + 2, od 4 do 48, ustawiany po układaniu z `notify::page-size`
+  obu widoków, na start 8). Dla 5 kolumn to około 220 komórek zamiast 1 500,
+  czyli około 120 MiB tekstur zamiast około 1,15 GiB, i mniej miniatur
+  tworzonych na zapas poza ekranem. Projekt przejrzał Fable 5.2.
+- Testy:
+  - `thumbnails`: 160 zdjęć i 4 filmy przy budżecie 128 MiB; komórki się
+    uspokajają, a 40 kolejnych przejść nie uruchamia żadnego zadania. Ze
+    starym zachowaniem test kończy się błędem „never settled”;
+  - `gtk_ui`: folder z 501 zdjęciami — 3 kolumny, limit 4, 129 komórek; po
+    poszerzeniu panelu 7 kolumn, limit 9, 289 komórek; limit nigdy nie zwęża
+    układu.
+
 ## 0.19.1 — kompilacja z GCC 16 (Arch/Omarchy)
 
 - Zgłoszenie: na świeżym Omarchy `./run.sh install` przerywał kompilację

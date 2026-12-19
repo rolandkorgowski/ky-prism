@@ -110,7 +110,7 @@ struct Cell {
   std::shared_ptr<Entry> entry;
   GdkTexture *texture = nullptr;
   bool video = false;
-  qint64 duration = -1; // videos, once the thumbnail job has read it
+  ThumbnailSlot thumb; // picture and video duration from the cache
   ~Cell() { g_clear_object(&texture); }
 };
 struct RowIcon {
@@ -140,7 +140,7 @@ struct LibraryPane::Impl : QObject {
   QThreadPool pool;
   QFutureWatcher<ScanResult> watcher;
   QFileSystemWatcher changes;
-  QTimer rescanDelay, rebindDelay;
+  QTimer rescanDelay, rebindDelay, columnsDelay;
   QString pendingSelect;
   std::unordered_set<Cell *> bound;
   QCache<qint64, TextureHolder> textures{2000};
@@ -307,20 +307,34 @@ struct LibraryPane::Impl : QObject {
   void requestThumb(Cell *cell) {
     if (!cell->entry || cell->entry->dir || !cache)
       return;
-    qint64 duration = -1;
-    const auto image = cache->request(cell->entry->path, cell->entry->size,
-                                      cell->entry->modified, &duration);
-    if (duration != cell->duration) {
-      cell->duration = duration;
+    const int change = cell->thumb.refresh(*cache, cell->entry->path,
+                                           cell->entry->size,
+                                           cell->entry->modified);
+    if (change & ThumbnailSlot::Duration)
       describe(cell);
-    }
-    if (image.isNull())
+    if (!(change & ThumbnailSlot::Image) &&
+        (cell->texture || cell->thumb.image.isNull()))
       return;
-    GdkTexture *texture = textureFor(image);
+    GdkTexture *texture = textureFor(cell->thumb.image);
     if (texture && texture != cell->texture) {
       g_set_object(&cell->texture, texture);
       gtk_widget_queue_draw(cell->canvas);
     }
+  }
+  // Room for every column that fits (a cell is at least 104 px wide) plus
+  // two, so the cap never narrows the layout; it grows at once and shrinks
+  // only past that slack. Runs after allocation, never inside it.
+  void fitColumns() {
+    if (stopped || !stack || !gridView)
+      return;
+    const int width = gtk_widget_get_width(stack);
+    if (width <= 0)
+      return;
+    const guint current =
+        gtk_grid_view_get_max_columns(GTK_GRID_VIEW(gridView));
+    const guint wanted = guint(std::clamp(width / 104 + 2, 4, 48));
+    if (wanted > current || wanted + 2 < current)
+      gtk_grid_view_set_max_columns(GTK_GRID_VIEW(gridView), wanted);
   }
   void rebindThumbnails() {
     if (stopped)
@@ -338,8 +352,8 @@ struct LibraryPane::Impl : QObject {
             ? Ui::tr("Katalog")
             : Ui::tr(QString("%1 MiB").arg(cell->entry->size / 1048576.0, 0,
                                            'f', 1));
-    if (cell->video && cell->duration >= 0)
-      meta = VideoSource::durationText(cell->duration) + " • " + meta;
+    if (cell->video && cell->thumb.durationMs >= 0)
+      meta = VideoSource::durationText(cell->thumb.durationMs) + " • " + meta;
     gtk_label_set_text(GTK_LABEL(cell->meta), Gx::u8(meta).constData());
   }
   static void paintThumb(Cell *cell, GtkSnapshot *snapshot, int w, int h) {
@@ -421,7 +435,7 @@ struct LibraryPane::Impl : QObject {
           cell->entry = object && object->entry ? *object->entry : nullptr;
           cell->video = cell->entry && !cell->entry->dir &&
                         MediaTypes::isVideo(cell->entry->name);
-          cell->duration = -1;
+          cell->thumb = {};
           g_clear_object(&cell->texture);
           self->describe(cell);
           if (cell->entry)
@@ -444,6 +458,7 @@ struct LibraryPane::Impl : QObject {
               static_cast<Cell *>(g_object_get_data(G_OBJECT(box), "prism-cell"));
           self->bound.erase(cell);
           cell->entry.reset();
+          cell->thumb = {};
           g_clear_object(&cell->texture);
         },
         this);
@@ -869,7 +884,10 @@ struct LibraryPane::Impl : QObject {
     gridView = gtk_grid_view_new(GTK_SELECTION_MODEL(g_object_ref(selection)),
                                  gridFactory());
     gtk_grid_view_set_min_columns(GTK_GRID_VIEW(gridView), 1);
-    gtk_grid_view_set_max_columns(GTK_GRID_VIEW(gridView), 48);
+    // GTK keeps max-columns × 30 rows of cells bound, each holding its own
+    // texture, so the cap follows the panel width (fitColumns) instead of a
+    // fixed 48: at 48 a five-column panel bound about 1500 cells.
+    gtk_grid_view_set_max_columns(GTK_GRID_VIEW(gridView), 8);
     Ui::accessible(gridView, "Miniatury zdjęć i katalogów");
     Gx::connect(gridView, "activate",
                      +[](GtkGridView *, guint position,
@@ -901,6 +919,14 @@ struct LibraryPane::Impl : QObject {
     gtk_stack_add_named(GTK_STACK(stack), gridScroll, "grid");
     gtk_widget_set_vexpand(stack, TRUE);
     gtk_widget_set_hexpand(stack, TRUE);
+    // Both views report their width on every allocation, so the cap is
+    // ready before the grid is first shown.
+    for (auto *scroll : {listScroll, gridScroll})
+      Gx::on(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroll)),
+             "notify::page-size", [this] {
+               if (!stopped)
+                 columnsDelay.start();
+             });
     retitle();
     Ui::dynamic(columnView, [this] { retitle(); });
     g_object_add_weak_pointer(G_OBJECT(stack),
@@ -919,6 +945,10 @@ LibraryPane::LibraryPane(ThumbnailCache *thumbnails, bool photosOnly)
   d->rescanDelay.setInterval(350);
   QObject::connect(&d->rescanDelay, &QTimer::timeout, impl,
                    [impl] { impl->scan(); });
+  d->columnsDelay.setSingleShot(true);
+  d->columnsDelay.setInterval(0);
+  QObject::connect(&d->columnsDelay, &QTimer::timeout, impl,
+                   [impl] { impl->fitColumns(); });
   d->rebindDelay.setSingleShot(true);
   d->rebindDelay.setInterval(16);
   QObject::connect(&d->rebindDelay, &QTimer::timeout, impl,
@@ -962,6 +992,7 @@ void LibraryPane::stop() {
   d->cancel->store(true);
   d->rescanDelay.stop();
   d->rebindDelay.stop();
+  d->columnsDelay.stop();
   d->watcher.disconnect(d.get());
   d->changes.disconnect(d.get());
   if (d->cache)

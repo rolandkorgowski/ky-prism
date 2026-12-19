@@ -388,18 +388,24 @@ QImage ThumbnailCache::request(const QFileInfo &file, int edge) {
                  file.lastModified().toMSecsSinceEpoch());
 }
 QImage ThumbnailCache::request(const QString &absolutePath, qint64 size,
-                               qint64 modifiedMs, qint64 *durationMs) {
+                               qint64 modifiedMs, qint64 *durationMs,
+                               bool *complete) {
   const bool video = MediaTypes::isVideo(absolutePath);
   if (durationMs)
     *durationMs = -1;
+  if (complete)
+    *complete = false;
   const QString key = absolutePath + "\n" + QString::number(size) + "/" +
                       QString::number(modifiedMs) + "/512-v4";
   auto hit = cache.object(key);
   const auto ready = hit ? hit->image : QImage{};
   if (hit && durationMs)
     *durationMs = hit->durationMs;
-  if (hit && hit->complete)
+  if (hit && hit->complete) {
+    if (complete)
+      *complete = true;
     return ready;
+  }
   // Without ffmpeg a video keeps its glyph; nothing is queued or retried.
   // Each lane has its own limit: videos waiting for a slow or hanging tool
   // never take the places of photos.
@@ -412,6 +418,26 @@ QImage ThumbnailCache::request(const QString &absolutePath, qint64 size,
   if (!pumpDelay.isActive())
     pumpDelay.start(0);
   return ready;
+}
+int ThumbnailSlot::refresh(ThumbnailCache &cache, const QString &absolutePath,
+                           qint64 size, qint64 modifiedMs) {
+  if (complete)
+    return Nothing;
+  qint64 duration = -1;
+  bool done = false;
+  const auto fresh =
+      cache.request(absolutePath, size, modifiedMs, &duration, &done);
+  int change = Nothing;
+  if (duration >= 0 && duration != durationMs) {
+    durationMs = duration;
+    change |= Duration;
+  }
+  if (!fresh.isNull() && fresh.cacheKey() != image.cacheKey()) {
+    image = fresh;
+    change |= Image;
+  }
+  complete = done && !image.isNull();
+  return change;
 }
 void ThumbnailCache::pump() {
   while (active && !paused) {
