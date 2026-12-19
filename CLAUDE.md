@@ -53,6 +53,12 @@ python3 -B package.py manifest   # po każdej zmianie plików źródłowych
 python3 -B i18n/generate.py      # po zmianie i18n/en.json
 ```
 
+- **Ostrzeżenia jako błędy** (`-Werror`) tylko przez opcję CMake
+  `PRISM_WERROR`. `./run.sh build` i `test` ją włączają, `install` zawsze
+  wyłącza, żeby nowszy kompilator nie zatrzymał instalacji. Nie dopisuj
+  gołego `-Werror` w `CMakeLists.txt` (pilnuje tego `tests/test_build_flags.py`).
+  Przy bezpośrednim `cmake --build build` katalog `build` musi mieć
+  `-DPRISM_WERROR=ON`.
 - **Bez ekranu** (sesja w chmurze) uruchom `ctest --test-dir build -LE display`
   i `python3 -B -m unittest discover -s tests -p 'test_*.py'`.
 - **Test okna `gtk_ui`** wymaga ekranu. W chmurze można spróbować

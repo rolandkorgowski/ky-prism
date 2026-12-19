@@ -3,6 +3,36 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.19 — kompilacja z GCC 16 (Arch/Omarchy)
+
+- Zgłoszenie: na świeżym Omarchy `./run.sh install` przerywał kompilację
+  testu `raster_source`: `qendian.h: error: array subscript 1 is outside
+  array bounds of 'const char [1]' [-Werror=array-bounds=]`. Test czytał pola
+  TIFF przez `qFromLittleEndian(bytes.constData() + n)`. GCC 16 przy `-O2`
+  śledzi gałąź `constData()` dla pustej tablicy (1-bajtowy
+  `QByteArray::_empty`) i zgłasza odczyt poza nią. To fałszywy alarm: test
+  wcześniej sprawdzał nagłówek pliku.
+- Odtworzone tutaj z `g++-16` (16.0.1 20260322 z Ubuntu) przy `-O2`. Przy
+  `-O3` (domyślne `Release`), z GCC 15.2 i z clang 21 błędu nie ma.
+- Poprawka: pola TIFF czyta funkcja `little<T>()`, która sprawdza, czy pole
+  mieści się w pliku, i czyta przez nie-stałe `data()`. Test sprawdza też,
+  czy cały katalog TIFF mieści się w pliku.
+- Zabezpieczenie: `-Werror` zależy teraz od opcji CMake `PRISM_WERROR`
+  (domyślnie wyłączona). `./run.sh build` i `test` ją włączają, a
+  `./run.sh install` zawsze wyłącza. Nowszy kompilator wypisze ostrzeżenie,
+  ale instalacji nie zatrzyma. `PRISM_WERROR=0 ./run.sh test` wyłącza ją
+  także przy testach. Z włączoną opcją `-Werror` dostaje te same 27 celów
+  co wcześniej. `tests/test_build_flags.py` pilnuje, żeby nikt nie dopisał
+  gołego `-Werror` w `CMakeLists.txt`: z celowo dopisanym test nie
+  przechodzi.
+- Sprawdzenie całego projektu: pełna kompilacja `g++-16` przy `-O2` i
+  `-O3`. Przed poprawką zawodził tylko ten jeden plik, a inne nie zgłosiły
+  żadnego ostrzeżenia. Po poprawce kompilacja `-O2` z `PRISM_WERROR=ON` nie
+  ma żadnego ostrzeżenia i 36 testów bez okna przechodzi (`nvjpeg_gpu`
+  pominięty, bo nvJPEG był wyłączony). Kompilator z Ubuntu to migawka z
+  marca. GCC 16 na Arch może zgłaszać jeszcze coś innego, ale przy
+  instalacji będzie to już tylko ostrzeżenie.
+
 ## 0.19.0 — autoodtwarzanie filmów
 
 - Prośba: filmy nie mają startować same. Teraz otwarty film czeka na

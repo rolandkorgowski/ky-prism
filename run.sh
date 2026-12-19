@@ -84,9 +84,16 @@ configure_and_build() {
     if [ -f "$root/build/CMakeCache.txt" ] && ! grep -Fqx "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$root/build/CMakeCache.txt"; then
         fresh=--fresh
     fi
+    # Ostrzeżenia kompilatora są błędami tylko przy pracy nad programem
+    # (build, test). Instalacja nigdy nie staje na ostrzeżeniu nowszego
+    # kompilatora (np. GCC 16 na Arch/Omarchy). PRISM_WERROR=0 wyłącza to
+    # także dla build i test.
+    werror=ON
+    if [ "$1" = install ] || [ "${PRISM_WERROR:-1}" = 0 ]; then werror=OFF; fi
     # shellcheck disable=SC2086
     cmake $fresh -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release \
-        -DPRISM_WITH_NVJPEG="${PRISM_WITH_NVJPEG:-AUTO}" -DPRISM_REQUIRE_NVJPEG_RUNTIME="$runtime_check"
+        -DPRISM_WITH_NVJPEG="${PRISM_WITH_NVJPEG:-AUTO}" -DPRISM_REQUIRE_NVJPEG_RUNTIME="$runtime_check" \
+        -DPRISM_WERROR="$werror"
     cmake --build "$root/build" -j "$(jobs)"
 }
 

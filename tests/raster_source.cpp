@@ -11,6 +11,15 @@ static void check(bool b, const char *m) {
   if (!b)
     throw std::runtime_error(m);
 }
+// Little-endian value `at` bytes into a file read whole; the test fails if
+// it would reach past the end. Read through the non-const data(): GCC 16 at
+// -O2 follows constData()'s fallback for an empty array (a 1-byte static)
+// and reports an out-of-bounds read even after the size check.
+template <class T> static T little(QByteArray &bytes, quint64 at) {
+  check(at <= quint64(bytes.size()) && sizeof(T) <= quint64(bytes.size()) - at,
+        "TIFF field inside the file");
+  return qFromLittleEndian<T>(bytes.data() + at);
+}
 static QByteArray digest(QFile &f) {
   check(f.seek(0), "hash seek");
   QCryptographicHash h(QCryptographicHash::Sha256);
@@ -50,13 +59,12 @@ int main(int argc, char **argv) {
       check(f.open(QIODevice::ReadWrite), "fixture open");
       auto bytes = f.readAll();
       check(bytes.startsWith("II"), "native TIFF endian");
-      auto ifd = wide ? qFromLittleEndian<quint64>(bytes.constData() + 8)
-                      : qFromLittleEndian<quint32>(bytes.constData() + 4);
-      quint64 count = wide
-                          ? qFromLittleEndian<quint64>(bytes.constData() + ifd)
-                          : qFromLittleEndian<quint16>(bytes.constData() + ifd);
+      const quint64 ifd = wide ? little<quint64>(bytes, 8) : little<quint32>(bytes, 4);
+      const quint64 count = wide ? little<quint64>(bytes, ifd) : little<quint16>(bytes, ifd);
       int countBytes = wide ? 8 : 2, entryBytes = wide ? 20 : 12,
           nextBytes = wide ? 8 : 4;
+      check(count < 1000 && ifd + countBytes + count * entryBytes <= quint64(bytes.size()),
+            "TIFF directory inside the file");
       auto newOffset = quint64(bytes.size());
       QByteArray table(countBytes + (count + 1) * entryBytes + nextBytes, 0);
       if (wide)
