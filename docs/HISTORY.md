@@ -12,8 +12,11 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   śledzi gałąź `constData()` dla pustej tablicy (1-bajtowy
   `QByteArray::_empty`) i zgłasza odczyt poza nią. To fałszywy alarm: test
   wcześniej sprawdzał nagłówek pliku.
-- Odtworzone tutaj z `g++-16` (16.0.1 20260322 z Ubuntu) przy `-O2`. Przy
-  `-O3` (domyślne `Release`), z GCC 15.2 i z clang 21 błędu nie ma.
+- Odtworzone tutaj z `g++-16` (16.0.1 20260322 z Ubuntu), ale tylko przy
+  `-O2`. Przy `-O3` (domyślne `Release`), z GCC 15.2 i z clang 21 błędu tu
+  nie ma. Na Omarchy wystąpił przy zwykłych flagach `./run.sh install`, z
+  innym Qt (`qendian.h:57`, tu `:56`). Poprawki testu nie sprawdzano więc
+  kompilatorem z Arch. Instalację gwarantuje dopiero `PRISM_WERROR=OFF`.
 - Poprawka: pola TIFF czyta funkcja `little<T>()`, która sprawdza, czy pole
   mieści się w pliku, i czyta przez nie-stałe `data()`. Test sprawdza też,
   czy cały katalog TIFF mieści się w pliku.
@@ -24,7 +27,11 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   także przy testach. Z włączoną opcją `-Werror` dostaje te same 27 celów
   co wcześniej. `tests/test_build_flags.py` pilnuje, żeby nikt nie dopisał
   gołego `-Werror` w `CMakeLists.txt`: z celowo dopisanym test nie
-  przechodzi.
+  przechodzi. Dowód na zgłoszonym błędzie: stary test skompilowany przez
+  `g++-16 -O2` z flagami instalacji daje to samo `array-bounds` jako
+  ostrzeżenie, a kompilacja się kończy. Paczka z `publication/prepare.py`
+  kopiuje testy z jawnej listy, więc `test_build_flags.py` do niej nie
+  trafia (jej `CMakeLists.txt` z szablonu nie ma `-Werror` wcale).
 - Sprawdzenie całego projektu: pełna kompilacja `g++-16` przy `-O2` i
   `-O3`. Przed poprawką zawodził tylko ten jeden plik, a inne nie zgłosiły
   żadnego ostrzeżenia. Po poprawce kompilacja `-O2` z `PRISM_WERROR=ON` nie
