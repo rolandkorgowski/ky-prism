@@ -762,7 +762,7 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Niezamontowany"),QString::fromUtf8("Not mounted")},
     {QString::fromUtf8("Zostanie zamontowany po wybraniu „Otwórz”."),QString::fromUtf8("It will be mounted when you choose “Open”.")},
     {QString::fromUtf8("Enter lub dwuklik zatwierdza wybór."),QString::fromUtf8("Enter or double-click confirms the choice.")},
-    {QString::fromUtf8("&Wybierz"),QString::fromUtf8("&Choose")},
+    {QString::fromUtf8("&Wybierz"),QString::fromUtf8("C&hoose")},
   };
   return data;
 }

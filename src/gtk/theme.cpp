@@ -513,7 +513,7 @@ tooltip, tooltip label { color: FG; }
       {"GLASS", css(bg, a)},
       {"SOLID", css(bg, solid)},
       {"TIP", css(mix(bg, fg, 0.06), 0.97)},
-      // Opaque: a translucent ring shows its seams on a 125 % screen.
+      // Opaque: drawn at a fractional scale a translucent ring shows its seams.
       {"RING", mix(bg, fg, 0.5).name()},
       {"RAISED70", css(raised, 0.70)},
       {"RAISED55", css(raised, 0.55)},
