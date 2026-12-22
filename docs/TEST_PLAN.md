@@ -248,7 +248,7 @@ przy odczycie zdjęcia. Puszczenie zatwierdza nowy rozmiar bez migania.
 - `thumbnails`: poprawny mały JPEG osadzony w EXIF pojawia się jako szybki
   podgląd i dokładnie raz przechodzi w wersję 512 px; zniknięcie widoku lub
   zmiana katalogu nie pozostawia niepotrzebnej kolejki uaktualnień.
-- Cache dyskowy: bezstratny round-trip, fałszywy ogromny rozmiar, uszkodzona
+- Cache dyskowy: round-trip (JPEG, a z przezroczystością bezstratnie), fałszywy ogromny rozmiar, uszkodzona
   suma, ucięty nagłówek. Brak alokacji na podstawie niezweryfikowanych długości.
 - `thumbnail_shader`: produkcyjny shader pod EGL, porównanie RGBA i orientacji
   tekstury. Nie zastępuje testu natywnego viewportu Qt na NVIDIA.

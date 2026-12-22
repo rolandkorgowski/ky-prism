@@ -352,17 +352,41 @@ int main(int argc, char **argv) {
   // --- disk records -------------------------------------------------------
   {
     const QString cache = dir + "/disk";
+    // Opaque pictures are kept as JPEG: close, not equal.
+    const auto close = [](const QImage &a, const QImage &b, double mean) {
+      if (a.isNull() || a.size() != b.size() || a.format() != b.format())
+        return false;
+      qint64 sum = 0;
+      for (int y = 0; y < a.height(); ++y)
+        for (int x = 0; x < a.width() * 4; ++x) {
+          const int off = a.constScanLine(y)[x] - b.constScanLine(y)[x];
+          if (x % 4 == 3 && off)
+            return false;
+          sum += std::abs(off);
+        }
+      return double(sum) <= mean * a.width() * a.height() * 3;
+    };
+    const auto recordOf = [&cache](const char *magic) {
+      QByteArray found;
+      for (const auto &entry : QDir(cache).entryInfoList({"*.kthumb"})) {
+        QFile file(entry.absoluteFilePath());
+        if (file.open(QIODevice::ReadOnly))
+          if (const auto bytes = file.readAll(); bytes.startsWith(magic))
+            found = bytes;
+      }
+      return found;
+    };
     QImage pixels(40, 30, QImage::Format_RGBA8888);
     pixels.fill(QColor(10, 200, 30));
     ThumbnailDisk::writeVideo(cache, "v", pixels, 123456);
     ThumbnailDisk::write(cache, "p", pixels);
     qint64 duration = 0;
-    check(ThumbnailDisk::readVideo(cache, "v", &duration) == pixels &&
+    check(close(ThumbnailDisk::readVideo(cache, "v", &duration), pixels, 2) &&
               duration == 123456,
           "video record: pixels and duration");
     check(ThumbnailDisk::read(cache, "v").isNull() &&
               ThumbnailDisk::readVideo(cache, "p", &duration).isNull() &&
-              duration == -1 && ThumbnailDisk::read(cache, "p") == pixels,
+              duration == -1 && close(ThumbnailDisk::read(cache, "p"), pixels, 2),
           "photo and video records never mix");
     ThumbnailDisk::writeVideo(cache, "unknown", pixels, -1);
     check(!ThumbnailDisk::readVideo(cache, "unknown", &duration).isNull() &&
@@ -374,15 +398,158 @@ int main(int argc, char **argv) {
       if (!file.open(QIODevice::ReadWrite))
         continue;
       auto bytes = file.readAll();
-      if (bytes.startsWith("KYTHV001")) {
+      if (bytes.startsWith("KYTHV002")) {
         bytes[60] = char(bytes[60] ^ 0x40);
         file.seek(0);
         file.write(bytes);
       }
     }
     check(ThumbnailDisk::readVideo(cache, "v", &duration).isNull() &&
-              ThumbnailDisk::read(cache, "p") == pixels,
+              close(ThumbnailDisk::read(cache, "p"), pixels, 2),
           "corrupt video record refused, photo record intact");
+
+    // The size and quality of a picture with some detail in it.
+    const auto path = [&cache](const QString &key) {
+      return cache + '/' +
+             QString::fromLatin1(
+                 QCryptographicHash::hash(("ky-prism-thumb-v3/" + key).toUtf8(),
+                                          QCryptographicHash::Sha256)
+                     .toHex()) +
+             ".kthumb";
+    };
+    const auto put = [&path](const QString &key, const QByteArray &bytes) {
+      QFile file(path(key));
+      return file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+             file.write(bytes) == bytes.size();
+    };
+    QImage picture(512, 341, QImage::Format_RGBA8888);
+    for (int y = 0; y < picture.height(); ++y)
+      for (int x = 0; x < picture.width(); ++x)
+        picture.setPixelColor(x, y, QColor((x * 255) / 511, (y * 255) / 340,
+                                           128 + (x / 16 + y / 16) % 2 * 40));
+    ThumbnailDisk::write(cache, "small", picture);
+    const auto small = recordOf("KYTHM004");
+    QFile stored(path("small"));
+    check(stored.open(QIODevice::ReadOnly) &&
+              stored.readAll().startsWith("KYTHM004") &&
+              stored.size() < 100 * 1024,
+          "an opaque thumbnail takes little room on disk");
+    stored.close();
+    check(close(ThumbnailDisk::read(cache, "small"), picture, 4),
+          "an opaque thumbnail comes back close to the original");
+
+    // Transparency is kept exactly.
+    QImage glass = picture;
+    for (int y = 0; y < glass.height(); ++y)
+      glass.scanLine(y)[4 * y + 3] = uchar(y);
+    ThumbnailDisk::write(cache, "glass", glass);
+    ThumbnailDisk::writeVideo(cache, "glass-v", glass, 77);
+    check(ThumbnailDisk::read(cache, "glass") == glass &&
+              ThumbnailDisk::read(cache, "glass") == glass &&
+              recordOf("KYTHM003").size() > 0 &&
+              ThumbnailDisk::readVideo(cache, "glass-v", &duration) == glass &&
+              duration == 77,
+          "transparent thumbnails stay exact");
+
+    // Records written by versions up to 0.19.2: read exactly, then kept small.
+    const auto old = [](const QImage &image, const qint64 *ms) {
+      const auto big = [](QByteArray &out, auto n) {
+        const auto value = qToBigEndian(n);
+        out.append(reinterpret_cast<const char *>(&value), sizeof(value));
+      };
+      const QByteArray raw(reinterpret_cast<const char *>(image.constBits()),
+                           image.sizeInBytes());
+      const auto packed = qCompress(raw, 1).mid(4);
+      QByteArray tail;
+      if (ms)
+        big(tail, *ms);
+      QByteArray out(ms ? "KYTHV001" : "KYTHM003", 8);
+      big(out, quint32(image.width()));
+      big(out, quint32(image.height()));
+      big(out, quint32(raw.size()));
+      big(out, quint32(packed.size()));
+      return out + QCryptographicHash::hash(raw + tail,
+                                            QCryptographicHash::Sha256) +
+             tail + packed;
+    };
+    const qint64 length = 4321;
+    check(put("old", old(picture, nullptr)) && put("old-v", old(picture, &length)),
+          "records of an older version, written by hand");
+    const auto before = QFileInfo(path("old")).size();
+    check(ThumbnailDisk::read(cache, "old") == picture &&
+              ThumbnailDisk::readVideo(cache, "old-v", &duration) == picture &&
+              duration == length,
+          "records of an older version still read, exactly");
+    check(QFileInfo(path("old")).size() < before &&
+              close(ThumbnailDisk::read(cache, "old"), picture, 4) &&
+              close(ThumbnailDisk::readVideo(cache, "old-v", &duration), picture, 4) &&
+              duration == length,
+          "and are small from then on");
+
+    // Damage anywhere is refused: before the decoder, or by it.
+    int accepted = 0;
+    for (qsizetype i = 0; i < small.size(); i += i < 80 ? 1 : 997) {
+      auto bytes = small;
+      bytes[i] = char(bytes[i] ^ 0x10);
+      put("bad", bytes);
+      accepted += !ThumbnailDisk::read(cache, "bad").isNull();
+    }
+    for (const qsizetype cut : {0, 7, 55, 56, 57, 200, int(small.size()) - 1}) {
+      put("bad", small.first(cut));
+      accepted += !ThumbnailDisk::read(cache, "bad").isNull();
+    }
+    const auto signedAgain = [](QByteArray bytes) {
+      const auto sum = QCryptographicHash::hash(bytes.first(24) + bytes.mid(56),
+                                                QCryptographicHash::Sha256);
+      return bytes.replace(24, 32, sum);
+    };
+    auto wrongSize = small; // a valid sum, but the JPEG has another width
+    wrongSize[11] = char(wrongSize[11] ^ 1);
+    auto noise = small;
+    for (qsizetype i = 56; i < noise.size(); ++i)
+      noise[i] = char(i * 31);
+    for (const auto &bytes : {wrongSize, noise}) {
+      put("bad", signedAgain(bytes));
+      accepted += !ThumbnailDisk::read(cache, "bad").isNull();
+    }
+    check(put("bad", signedAgain(small)) &&
+              !ThumbnailDisk::read(cache, "bad").isNull() && !accepted,
+          "damaged thumbnail records are refused");
+
+    // The directory stays within its limit; the oldest records go first.
+    const QString full = dir + "/full";
+    QDir().mkpath(full);
+    qputenv("PRISM_THUMB_DISK_MIB", "16");
+    const auto held = [&full] {
+      qint64 sum = 0;
+      for (const auto &entry : QDir(full).entryInfoList({"*.kthumb"}))
+        sum += entry.size();
+      return sum;
+    };
+    const auto start = QDateTime::currentDateTime().addDays(-1);
+    for (int i = 0; i < 40; ++i) {
+      QFile file(full + QString("/%1.kthumb").arg(i, 2, 10, QChar('0')));
+      if (file.open(QIODevice::WriteOnly)) {
+        file.resize(1024 * 1024);
+        file.setFileTime(start.addSecs(i), QFileDevice::FileModificationTime);
+      }
+    }
+    ThumbnailDisk::write(full, "new", picture);
+    check(held() <= 16 * 1024 * 1024 && held() > 12 * 1024 * 1024 &&
+              !QFile::exists(full + "/00.kthumb") &&
+              QFile::exists(full + "/39.kthumb") &&
+              !ThumbnailDisk::read(full, "new").isNull(),
+          "a full directory loses its oldest records only");
+    // What is written afterwards is counted without listing the directory.
+    for (int y = 0; y < glass.height(); ++y)
+      for (int x = 0; x < glass.width() * 4; ++x)
+        glass.scanLine(y)[x] = uchar((x * 7919 + y * 104729) >> 3);
+    for (int i = 0; i < 40; ++i)
+      ThumbnailDisk::write(full, QString("more-%1").arg(i), glass);
+    check(held() <= 17 * 1024 * 1024 &&
+              ThumbnailDisk::read(full, "more-39") == glass,
+          "and stays within the limit as more is written");
+    qunsetenv("PRISM_THUMB_DISK_MIB");
   }
 
   // --- remembered failures -----------------------------------------------

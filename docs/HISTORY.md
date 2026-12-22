@@ -77,6 +77,26 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Testy: nowy `stall` (kolejka FIFO bez drugiego końca udaje zawieszony dysk),
   rozszerzone `thumbnails`, `video_player` i `gtk_ui`.
 
+### Miniatury na dysku zajmują dziesięć razy mniej
+
+- Miniatura na dysku była spakowanym RGBA: średnio 385 KB. W limicie 1 GiB
+  mieściło się ich około 2 700, więc duży folder (30 000 plików) był przy
+  każdym powrocie czytany od nowa.
+- Teraz jest zapisywana jako JPEG (jakość 80, kolor w połowie rozdzielczości).
+  Na 240 prawdziwych miniaturach: średnio 30 KB, czyli około 34 000 w 1 GiB,
+  PSNR średnio 36 dB, a dla najbardziej zaszumionej 27 dB. WebP był o około
+  jedną piątą mniejszy, ale zapis trwał 3–9 razy dłużej, a odczyt 3 razy.
+- Odczyt jest też szybszy: 1,0–1,3 ms zamiast około 6 ms. Większość starego
+  czasu zajmowała suma SHA-256 liczona z 683 KB pikseli (3,4 ms).
+- Zdjęcia z przezroczystością zostają bezstratne, w starym formacie.
+- Stare rekordy nadal się czytają i przy pierwszym odczycie są zapisywane
+  w małym formacie, więc pełny folder miniatur sam robi miejsce.
+- Suma obejmuje teraz nagłówek i dane JPEG i jest sprawdzana, zanim dekoder
+  zobaczy pierwszy bajt.
+- Porządkowanie: program liczy rozmiar na bieżąco i wypisuje folder dopiero
+  po przekroczeniu limitu albo po 2 048 zapisach (lista 31 000 plików trwa
+  około 0,11 s, w tle). Usuwa wtedy najstarsze rekordy do 95 % limitu.
+  `PRISM_THUMB_DISK_MIB` ustawia inny limit.
 
 ## 0.19.2 — migający czas filmów w dużych folderach
 
@@ -1512,9 +1532,9 @@ renderowanie głównego zdjęcia pozostają niezmienione.
 
 Cache RAM przydziela się na żądanie: domyślny budżet to 1/32 RAM, ograniczony
 do 128–1024 MiB. `PRISM_THUMB_RAM_MIB=256 ky-prism` ustawia inny budżet w tych
-granicach. Osobny, bezstratny cache dyskowy jest w
-`~/.cache/ky-prism/thumbnails-v3` (lub XDG_CACHE_HOME). Ma około 1 GiB limitu;
-porządkowanie następuje co 32 zapisy, więc limit może być chwilowo przekroczony.
+granicach. Osobny cache dyskowy (po 0.19.2 JPEG, wcześniej bezstratny) jest w
+`~/.cache/ky-prism/thumbnails-v3` (lub XDG_CACHE_HOME). Ma około 1 GiB limitu,
+który może być chwilowo przekroczony.
 Usuwane są najstarsze zapisane pliki. Cache można bezpiecznie usunąć; nie jest
 kopiowany jako źródło fotografii i nie jest potrzebny przy odtwarzaniu systemu.
 `PRISM_THUMB_DISK_CACHE=0` wyłącza go. Pliki mają prywatne uprawnienia 0600;
