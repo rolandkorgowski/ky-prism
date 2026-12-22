@@ -166,6 +166,46 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Plik `.fff` z trybu multi-shot (H6D-100cMS, sześć kanałów) nadal pokazuje
   tylko miniaturę i komunikat: LibRaw go nie obsługuje.
 
+### RTX dekoduje też całe oglądane zdjęcie
+
+- Oglądany JPEG od 20 Mpx dekoduje w całości karta NVIDIA: podgląd i pełna
+  ostrość są gotowe razem. Próbki Hasselblad na RTX 4070 (ekran 4K, pliki
+  w pamięci systemu, dotąd podgląd + pełna ostrość po powiększeniu):
+  - 102 Mpx, 67 MiB: 0,36 s zamiast 0,62 s + 0,80 s,
+  - 102 Mpx, 9 MiB (mocno skompresowane): 0,20 s zamiast 0,17 s + 0,30 s;
+    to jedyny przypadek, w którym sam podgląd jest wolniejszy,
+  - 43 Mpx, 21 MiB: 0,14 s zamiast 0,21 s + 0,25 s.
+- Gotowy podgląd (sąsiad wczytany na zapas) pojawia się od razu, jak dotąd.
+  Karta zaczyna dopiero wtedy, gdy powiększenie potrzebuje więcej szczegółów:
+  48 Mpx 104 ms zamiast 216 ms.
+- Procesor robi to po staremu, gdy: nie ma karty NVIDIA, CUDA dopiero się
+  uruchamia (pierwsze zdjęcie nie czeka), brakuje RAM albo pamięci karty,
+  zdjęcie jest szare, CMYK albo uszkodzone. `PRISM_JPEG_BACKEND=cpu` wyłącza
+  kartę.
+- Zdjęcie na ekranie ma pierwszeństwo przed miniaturami. Podczas tworzenia
+  miniatur 100 Mpx: średnio 0,41 s zamiast 0,61 s, 12 z 12 na karcie.
+- Pamięć karty: 102 Mpx bierze około 1,4 GiB i oddaje ją zaraz po dekodowaniu
+  (kosztuje to 18 ms przy następnym). Pełny obraz zajmuje 3 bajty na piksel
+  w RAM, dopóki jest oglądany.
+- Dekoder NVIDII zaokrągla inaczej: na zdjęciach średnio 0,5–0,6 w skali
+  0–255. Etapu na procesorze nie da się przerwać, więc przejście dalej w jego
+  trakcie czeka średnio 56 ms, najwyżej 169 ms (procesor: 23 i 27 ms).
+  Następne zdjęcie i tak jest szybciej niż dotąd.
+- Poprawka: JPEG zapisany wprost w RGB (rzadki) miał na karcie złe kolory
+  miniatury, bo nvJPEG czyta go jak YCbCr. Program rozpoznaje takie pliki
+  regułą z libjpeg i daje je procesorowi.
+- Próba obciążeniowa (dwa podglądy, trzy wątki miniatur, losowe anulowanie,
+  42 s): 216 zdjęć otwartych, 58 anulowanych, 0 błędów; po każdej z trzech
+  części RAM 219–220 MiB, karta 156 MiB.
+- AddressSanitizer z włączoną kartą: nic w naszym kodzie. Biblioteka NVIDII
+  sama gubi 48 bajtów przy każdym `nvjpegCreate` i `nvjpegDestroy` (sprawdzone
+  programem, który woła tylko te dwie funkcje), czyli tyle na jedno duże
+  zdjęcie. To 48 KB na tysiąc zdjęć, bez znaczenia.
+- Testy: `nvjpeg_gpu` i `nvjpeg_small` porównują z procesorem podgląd i części
+  zdjęcia (profil ICC, obrót, progresywny), odmowę przy braku pamięci, ucięty
+  plik i anulowanie; `nvjpeg_wrapper` (moduł zastępczy) sprawdza pliki RGB,
+  start bez czekania i przejęcie przez procesor.
+
 ### Sprawdzenie stabilności tych zmian
 
 - AddressSanitizer, LeakSanitizer i UBSan bez wyjątków: `formats`, `stall`,

@@ -1,3 +1,4 @@
+#include "document.h"
 #include "nvjpeg_backend.h"
 #include "pixel_simd.h"
 #include "thumbnail_cache.h"
@@ -8,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QThreadPool>
 #include <QtConcurrent>
 #include <cmath>
@@ -15,6 +17,205 @@
 static void check(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
+}
+using Token = std::shared_ptr<std::atomic_bool>;
+// A photo opened as the window does it, and parts of it at every size.
+struct Shown {
+  QSize size;
+  QList<QImage> parts;
+};
+static Shown show(const QString &path, const char *mode,
+                  const Token &token = std::make_shared<std::atomic_bool>(),
+                  int edge = 1024, QSize viewport = {640, 480}) {
+  qputenv("PRISM_JPEG_BACKEND", mode);
+  Document::clearSharedPreviews();
+  Document document;
+  const auto info = document.open(path, {}, token, [](const Info &) {}, edge,
+                                  viewport);
+  Shown result{info.size, {info.preview}};
+  for (int level = 0; level < 3; ++level)
+    for (int y = 0; y < 2; ++y)
+      for (int x = 0; x < 2; ++x)
+        if ((x << level) * 512 < info.size.width() &&
+            (y << level) * 512 < info.size.height())
+          result.parts.append(document.tile(level, x, y).image);
+  return result;
+}
+// Average difference in steps of 8-bit colour; -1 when something else differs.
+static double difference(const Shown &a, const Shown &b) {
+  if (a.size != b.size || a.parts.size() != b.parts.size())
+    return -1;
+  double sum = 0, samples = 0;
+  for (int i = 0; i < a.parts.size(); ++i) {
+    const auto &p = a.parts.at(i), &q = b.parts.at(i);
+    if (p.isNull() || p.size() != q.size() || p.format() != q.format() ||
+        p.format() != QImage::Format_RGBA64)
+      return -1;
+    for (int y = 0; y < p.height(); ++y) {
+      const auto s = reinterpret_cast<const quint16 *>(p.constScanLine(y)),
+                 t = reinterpret_cast<const quint16 *>(q.constScanLine(y));
+      for (int x = 0; x < p.width() * 4; ++x)
+        sum += std::abs(int(s[x]) - int(t[x])) / 257.0;
+    }
+    samples += double(p.width()) * p.height() * 3;
+  }
+  return sum / samples;
+}
+// The largest average difference of one row of the previews. The card reduces
+// a large photo in bands; a seam between them would be a single bad row.
+static double worstRow(const Shown &a, const Shown &b) {
+  const auto &p = a.parts.first(), &q = b.parts.first();
+  check(p.size() == q.size(), "previews of different sizes");
+  double worst = 0;
+  for (int y = 0; y < p.height(); ++y)
+    worst = std::max(worst, difference({{}, {p.copy(0, y, p.width(), 1)}},
+                                       {{}, {q.copy(0, y, q.width(), 1)}}));
+  return worst;
+}
+// Whole photographs for the screen: the card against the processor.
+static QJsonObject photographs(const QString &directory) {
+  using vips::VImage;
+  QJsonObject report;
+  // Smooth waves: sharp coloured edges would measure how the two decoders
+  // spread the halved colour resolution instead. Even sizes: at half size the
+  // processor drops the last odd column and stretches the rest.
+  auto waves = [](int width, int height) {
+    auto xyz = VImage::xyz(width, height);
+    auto wave = [&](double u, double v, double phase) {
+      return ((xyz[0] * u + xyz[1] * v + phase).sin() * 100 + 128)
+          .cast(VIPS_FORMAT_UCHAR);
+    };
+    return wave(1.1, .4, 0)
+        .bandjoin(wave(-.3, 1.7, 40))
+        .bandjoin(wave(.7, .9, 90))
+        .copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB))
+        .copy_memory();
+  };
+  auto picture = waves(2032, 1336);
+  auto save = [&](const char *name, VImage image, bool progressive = false) {
+    const auto path = directory + "/" + name;
+    image.jpegsave(path.toUtf8().constData(),
+                   VImage::option()->set("Q", 95)->set("interlace", progressive));
+    return path;
+  };
+  auto profiled = picture.copy();
+  const auto adobe = QColorSpace(QColorSpace::AdobeRgb).iccProfile();
+  vips_image_set_blob_copy(profiled.get_image(), VIPS_META_ICC_NAME,
+                           adobe.constData(), size_t(adobe.size()));
+  auto turned = profiled.copy();
+  turned.set(VIPS_META_ORIENTATION, 6);
+  const auto plain = save("photo.jpg", picture);
+  auto whole = NvjpegBackend::photos();
+  for (const auto &path :
+       {plain, save("photo-icc.jpg", profiled), save("photo-turned.jpg", turned),
+        save("photo-progressive.jpg", picture, true)}) {
+    const auto expected = show(path, "cpu"), card = show(path, "nvjpeg");
+    check(NvjpegBackend::photos() == ++whole, "photo silently used the CPU");
+    const double off = difference(expected, card);
+    report[QFileInfo(path).fileName()] = off;
+    check(off >= 0 && off < 1, "photo from the card differs");
+  }
+  // A ready preview is shown at once; the card starts with the first finer
+  // part, and only once.
+  {
+    qputenv("PRISM_JPEG_BACKEND", "nvjpeg");
+    Document document;
+    int early = 0;
+    const auto token = std::make_shared<std::atomic_bool>(false);
+    const auto path = directory + "/photo-progressive.jpg"; // opened last
+    document.open(path, {}, token, [&](const Info &) { ++early; }, 1024,
+                  {640, 480});
+    document.tile(2, 0, 0);
+    document.tile(1, 0, 0);
+    check(early == 1 && NvjpegBackend::photos() == whole,
+          "ready preview waited for the card");
+    const auto part = document.tile(0, 1, 1).image;
+    document.tile(0, 0, 1);
+    check(NvjpegBackend::photos() == ++whole, "card not used for a finer part");
+    check(part == show(path, "nvjpeg").parts.at(4),
+          "photo differs when decoded later");
+    ++whole;
+  }
+  // Left to the processor: grey, and what the card has no room for.
+  const auto grey = save("photo-grey.jpg", picture.extract_band(1));
+  check(difference(show(grey, "cpu"), show(grey, "nvjpeg")) == 0 &&
+            NvjpegBackend::photos() == whole,
+        "grey photo not left to the processor");
+  const auto large = save("photo-large.jpg", waves(5200, 4000));
+  bool limited = false;
+  const int budget = qEnvironmentVariableIntValue("PRISM_CUDA_MEMORY_MIB", &limited);
+  const quint64 one = limited && budget < 300 ? 0 : 1;
+  // The usual mode takes photos of 20 Mpx and more, when RAM is plentiful.
+  auto memory = [&](const char *free) {
+    const auto path = directory + "/meminfo";
+    QFile file(path);
+    check(file.open(QIODevice::WriteOnly) &&
+              file.write(QByteArray("MemTotal: 32000000 kB\nMemAvailable: ") +
+                         free + " kB\n") > 0,
+          "meminfo fixture");
+    file.close();
+    qputenv("PRISM_MEMINFO", path.toUtf8());
+  };
+  memory("20000000");
+  const QSize screen(2600, 2000); // reduced to half, in two bands
+  const auto expected = show(large, "cpu", std::make_shared<std::atomic_bool>(),
+                             2048, screen),
+             bands = show(large, "auto", std::make_shared<std::atomic_bool>(),
+                          2048, screen);
+  const double off = difference(expected, bands), row = worstRow(expected, bands);
+  report["photo-large.jpg"] = off;
+  report["worst_row"] = row;
+  check(NvjpegBackend::photos() == (whole += one), "large photo: wrong decoder");
+  check(off >= 0 && off < 1 && row < 1.5, "large photo from the card differs");
+  show(plain, "auto");
+  check(NvjpegBackend::photos() == whole, "small photo went to the card");
+  memory("900000");
+  check(difference(expected, show(large, "auto",
+                                  std::make_shared<std::atomic_bool>(), 2048,
+                                  screen)) == 0 &&
+            NvjpegBackend::photos() == whole,
+        "photo went to the card without free memory");
+  qunsetenv("PRISM_MEMINFO");
+  // A damaged file ends as it does without a card.
+  QFile file(plain);
+  check(file.open(QIODevice::ReadOnly), "photo fixture");
+  const auto bytes = file.readAll();
+  QFile cut(directory + "/cut.jpg");
+  check(cut.open(QIODevice::WriteOnly) &&
+            cut.write(bytes.constData(), bytes.size() / 2) > 0,
+        "truncated fixture");
+  cut.close();
+  QStringList messages;
+  for (const auto *mode : {"cpu", "nvjpeg"})
+    try {
+      show(cut.fileName(), mode);
+      messages.append("");
+    } catch (const std::exception &e) {
+      messages.append(QString::fromUtf8(e.what()).left(20));
+      vips_error_clear();
+    }
+  check(messages.at(0) == messages.at(1) && NvjpegBackend::photos() == whole,
+        "truncated photo ends differently");
+  // Cancelling at any moment leaves the next photo in order.
+  qputenv("PRISM_JPEG_BACKEND", "nvjpeg");
+  for (int delay = 0; delay < 40; delay += 4) {
+    const auto token = std::make_shared<std::atomic_bool>(false);
+    auto stopping = QtConcurrent::run([token, delay] {
+      QThread::msleep(delay);
+      token->store(true);
+    });
+    try {
+      show(one ? large : plain, "nvjpeg", token);
+    } catch (const std::exception &) {
+      vips_error_clear();
+    }
+    stopping.waitForFinished();
+  }
+  whole = NvjpegBackend::photos();
+  check(difference(show(plain, "cpu"), show(plain, "nvjpeg")) < 1 &&
+            NvjpegBackend::photos() == whole + 1,
+        "cancelled photos disturbed the next one");
+  return report;
 }
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
@@ -213,6 +414,7 @@ int main(int argc, char **argv) {
       trimming.waitForFinished();
       check(intact && NvjpegBackend::decoded() == before + 42,
             "giving memory back disturbed other decodes");
+      report["photos"] = photographs(directory);
     }
   } catch (const std::exception &e) {
     report["error"] = QString::fromUtf8(e.what());

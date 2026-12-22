@@ -1,5 +1,6 @@
 #include "document.h"
 #include "exif_orientation.h"
+#include "nvjpeg_backend.h"
 #include "raster_source.h"
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -286,8 +287,19 @@ void Document::clear() {
 
   cache.clear();
   levels.clear();
+  unread.reset();
   materializedBytes = 0;
   original = VImage();
+}
+// The whole photograph is in memory (decoded by the card), as the file stores
+// it: parts of it are turned upright and converted when they are needed.
+void Document::replaceOriginal(VImage pixels, int orientation,
+                               const QString &profile) {
+  pixels = pixels.copy(); // the caller may use them for the preview as well
+  pixels.set(VIPS_META_ORIENTATION, orientation);
+  QString ignored;
+  original = displayImage(pixels.autorot(), profile, ignored);
+  levels[0] = original;
 }
 Info Document::open(const QString &path, const QString &profile,
                     const std::shared_ptr<std::atomic_bool> &cancel,
@@ -341,6 +353,7 @@ Info Document::open(const QString &path, const QString &profile,
     }
   // Deliver the sharp cached image before releasing a large previous TIFF/RAW.
   levels.clear();
+  unread.reset();
   materializedBytes = 0;
   original = VImage();
   const QSet<QString> rawExt = {"raw", "cr2", "cr3", "nef", "nrw", "arw",
@@ -375,7 +388,7 @@ Info Document::open(const QString &path, const QString &profile,
     } else if (rc != LIBRAW_SUCCESS)
       fail(QString::fromUtf8(libraw_strerror(rc)));
   }
-  VImage source;
+  VImage source, header;
   QString note;
   int orientation = 1;
   if (raw) {
@@ -498,6 +511,7 @@ Info Document::open(const QString &path, const QString &profile,
       source = withExifOrientation(source);
     if (source.get_typeof(VIPS_META_ORIENTATION))
       orientation = source.get_int(VIPS_META_ORIENTATION);
+    header = source;
     source = source.autorot();
   }
   if (cancel->load())
@@ -525,6 +539,8 @@ Info Document::open(const QString &path, const QString &profile,
       levels[cached->level] = imageFromPixels(cached->levelImage);
       materializedBytes = quint64(cached->levelImage.sizeInBytes());
     }
+    if (jpeg && !raw && earlyPreview && cached->level != 0)
+      unread = {path, profile, header, orientation};
     return {{original.width(), original.height()}, note, cached->display};
   }
   previewEdge = neededEdge({original.width(), original.height()});
@@ -577,39 +593,57 @@ Info Document::open(const QString &path, const QString &profile,
            std::max(original.width(), original.height()) / (shrink * 2) >=
                previewEdge)
       shrink *= 2;
-    preview = withExifOrientation(
-        VImage::jpegload(QFile::encodeName(path).constData(),
-                         VImage::option()
-                             ->set("shrink", shrink)
-                             ->set("access", VIPS_ACCESS_SEQUENTIAL)
-                             ->set("fail_on", VIPS_FAIL_ON_ERROR)));
-    // Stays in the stored orientation until it is in memory (turnedPixels).
-    turn = exifOrientation(preview);
-    QString ignored;
-    preview = displayImage(preview, profile, ignored);
     int previewLevel = int(std::log2(shrink));
     while (std::max(original.width(), original.height()) /
                std::ldexp(1.0, previewLevel) >
            previewEdge * 2.0)
       ++previewLevel;
-    shrink = int(std::ldexp(1.0, previewLevel));
-    int w = std::max(1, int(std::round(original.width() / double(shrink))));
-    int h = std::max(1, int(std::round(original.height() / double(shrink))));
-    if (turn >= 5) // `original` is upright; the preview is still on its side
+    const double divisor = std::ldexp(1.0, previewLevel);
+    int w = std::max(1, int(std::round(original.width() / divisor)));
+    int h = std::max(1, int(std::round(original.height() / divisor)));
+    if (orientation >= 5) // `original` is upright; the preview is not yet
       std::swap(w, h);
+    // The photo someone waits for: a large one is decoded whole by the NVIDIA
+    // card, which takes less time than its preview takes the processor.
+    NvjpegBackend::Photo card;
+    if (earlyPreview)
+      card = NvjpegBackend::photo(path, header,
+                                  previewLevel ? QSize(w, h) : QSize(), cancel);
+    if (cancel->load())
+      fail("Anulowano");
+    QString ignored;
+    if (card.full.get_image()) {
+      replaceOriginal(card.full, orientation, profile);
+      preview = previewLevel ? card.reduced : card.full;
+      turn = orientation;
+    } else {
+      preview = withExifOrientation(
+          VImage::jpegload(QFile::encodeName(path).constData(),
+                           VImage::option()
+                               ->set("shrink", shrink)
+                               ->set("access", VIPS_ACCESS_SEQUENTIAL)
+                               ->set("fail_on", VIPS_FAIL_ON_ERROR)));
+      // Stays in the stored orientation until it is in memory (turnedPixels).
+      turn = exifOrientation(preview);
+    }
+    preview = displayImage(preview, profile, ignored);
     if (preview.width() != w || preview.height() != h)
       preview = preview.resize(
           double(w) / preview.width(),
           VImage::option()->set("vscale", double(h) / preview.height()));
     if (quint64(preview.width()) * preview.height() * 8 <=
         256ULL * 1024 * 1024) {
-      entry.levelImage = turnedPixels(pixels(preview, cancel), turn, cancel);
+      entry.levelImage =
+          turnedPixels(pixels(preview, cancel, threads), turn, cancel);
       turn = 1;
       entry.level = previewLevel;
       preview = imageFromPixels(entry.levelImage);
       levels[previewLevel] = preview;
       materializedBytes += quint64(entry.levelImage.sizeInBytes());
     }
+    // By the time someone zooms in, CUDA will have started.
+    if (card.starting && entry.level != 0)
+      unread = {path, profile, header, orientation};
   } else {
     int level = 0;
     while (std::max(original.width(), original.height()) /
@@ -662,6 +696,17 @@ Tile Document::tile(int level, int x, int y) {
     out.image = *cached;
     return out;
   }
+  // Finer than the ready preview (the first level after the photo itself):
+  // now the whole photo is needed. One try; else the processor reads it.
+  if (unread)
+    if (const auto ready = levels.upper_bound(0);
+        ready == levels.end() || level < ready->first) {
+      const auto [path, profile, header, orientation] = *unread;
+      unread.reset();
+      const auto card = NvjpegBackend::photo(path, header, {}, cancellation);
+      if (card.full.get_image())
+        replaceOriginal(card.full, orientation, profile);
+    }
   if (!levels.contains(level)) {
     VImage image;
     auto nearest = levels.upper_bound(level);

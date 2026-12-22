@@ -29,10 +29,20 @@ int decode(void *, const unsigned char *, size_t, int, int, unsigned char *out,
   }
   return 0;
 }
+int photo(void *p, const unsigned char *bytes, size_t length, int iw, int ih,
+          unsigned char *out, unsigned char *reduced, int ow, int oh,
+          int (*cancel)(void *), void *arg, char *error, size_t cap) {
+  const int status = decode(p, bytes, length, iw, ih, out, iw, ih, cancel, arg,
+                            error, cap);
+  return status || !ow ? status
+                       : decode(p, bytes, length, iw, ih, reduced, ow, oh,
+                                cancel, arg, error, cap);
+}
 size_t trim(void *) { return 0; }
 } // namespace
 extern "C" const PrismNvjpegApi *prism_nvjpeg_api() {
-  static const PrismNvjpegApi good{prismNvjpegAbi, create, destroy, decode, trim},
-      bad{9876, create, destroy, decode, trim};
+  static const PrismNvjpegApi good{prismNvjpegAbi, create, destroy,
+                                   decode,         photo,  trim},
+      bad{9876, create, destroy, decode, photo, trim};
   return std::getenv("PRISM_FAKE_NVJPEG_BAD_ABI") ? &bad : &good;
 }

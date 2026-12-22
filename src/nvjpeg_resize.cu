@@ -26,61 +26,61 @@ __global__ void plan(float *weights, int *starts, int in, int out, int taps) {
   for (int k = 0; k < taps; ++k)
     weights[p * taps + k] /= sum;
 }
-__global__ void horizontal(const unsigned char *src, size_t pitch, int iw,
-                           int ih, float4 *temp, int ow, const float *weights,
-                           const int *starts, int taps) {
+// Input rows [from, to) reduced to `ow` columns.
+__global__ void horizontal(PrismResize r, int from, int to) {
   const size_t p = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (p >= size_t(ow) * ih)
+  if (p >= size_t(r.ow) * (to - from))
     return;
-  const int x = p % ow, y = p / ow, first = starts[x];
-  float r = 0, g = 0, b = 0;
-  for (int k = 0; k < taps; ++k) {
+  const int x = p % r.ow, y = from + int(p / r.ow), first = r.xs[x];
+  float red = 0, green = 0, blue = 0;
+  for (int k = 0; k < r.xt; ++k) {
     const int sx = first + k;
-    if (sx < 0 || sx >= iw)
+    if (sx < 0 || sx >= r.iw)
       continue;
-    const float w = weights[x * taps + k];
-    const auto sample = src + size_t(y) * pitch + sx * 3;
-    r = fmaf(w, float(sample[0]), r);
-    g = fmaf(w, float(sample[1]), g);
-    b = fmaf(w, float(sample[2]), b);
+    const float w = r.xw[x * r.xt + k];
+    const auto sample = r.src + size_t(y) * r.pitch + sx * 3;
+    red = fmaf(w, float(sample[0]), red);
+    green = fmaf(w, float(sample[1]), green);
+    blue = fmaf(w, float(sample[2]), blue);
   }
-  temp[p] = make_float4(r, g, b, 0);
+  r.temp[p] = make_float4(red, green, blue, 0);
 }
 __device__ unsigned char quantize(float f) {
   return static_cast<unsigned char>(fminf(255.f, fmaxf(0.f, roundf(f))));
 }
-__global__ void vertical(const float4 *src, int ow, int ih, unsigned char *out,
-                         int oh, const float *weights, const int *starts,
-                         int taps) {
-  const int p = blockIdx.x * blockDim.x + threadIdx.x;
-  if (p >= ow * oh)
+__global__ void vertical(PrismResize r, int from, int to, int outFrom,
+                         int outTo) {
+  const size_t p = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (p >= size_t(r.ow) * (outTo - outFrom))
     return;
-  const int x = p % ow, y = p / ow, first = starts[y];
-  float r = 0, g = 0, b = 0;
-  for (int k = 0; k < taps; ++k) {
+  const int x = p % r.ow, y = outFrom + int(p / r.ow), first = r.ys[y];
+  float red = 0, green = 0, blue = 0;
+  for (int k = 0; k < r.yt; ++k) {
     const int sy = first + k;
-    if (sy < 0 || sy >= ih)
+    if (sy < from || sy >= to)
       continue;
-    const float w = weights[y * taps + k];
-    const auto sample = src[size_t(sy) * ow + x];
-    r = fmaf(w, sample.x, r);
-    g = fmaf(w, sample.y, g);
-    b = fmaf(w, sample.z, b);
+    const float w = r.yw[y * r.yt + k];
+    const auto sample = r.temp[size_t(sy - from) * r.ow + x];
+    red = fmaf(w, sample.x, red);
+    green = fmaf(w, sample.y, green);
+    blue = fmaf(w, sample.z, blue);
   }
-  out[p * 3] = quantize(r);
-  out[p * 3 + 1] = quantize(g);
-  out[p * 3 + 2] = quantize(b);
+  const auto pixel = r.out + (size_t(y) * r.ow + x) * 3;
+  pixel[0] = quantize(red);
+  pixel[1] = quantize(green);
+  pixel[2] = quantize(blue);
 }
 } // namespace
-cudaError_t prismResizeRgb(const unsigned char *src, size_t pitch, int iw,
-                           int ih, float4 *temp, float *xw, float *yw, int *xs,
-                           int *ys, unsigned char *out, int ow, int oh, int xt,
-                           int yt, cudaStream_t stream) {
-  plan<<<(ow + 127) / 128, 128, 0, stream>>>(xw, xs, iw, ow, xt);
-  plan<<<(oh + 127) / 128, 128, 0, stream>>>(yw, ys, ih, oh, yt);
-  horizontal<<<(size_t(ow) * ih + 255) / 256, 256, 0, stream>>>(
-      src, pitch, iw, ih, temp, ow, xw, xs, xt);
-  vertical<<<(ow * oh + 255) / 256, 256, 0, stream>>>(temp, ow, ih, out, oh, yw,
-                                                      ys, yt);
+cudaError_t prismResizePlan(const PrismResize &r, cudaStream_t stream) {
+  plan<<<(r.ow + 127) / 128, 128, 0, stream>>>(r.xw, r.xs, r.iw, r.ow, r.xt);
+  plan<<<(r.oh + 127) / 128, 128, 0, stream>>>(r.yw, r.ys, r.ih, r.oh, r.yt);
+  return cudaGetLastError();
+}
+cudaError_t prismResizeRows(const PrismResize &r, int from, int to, int outFrom,
+                            int outTo, cudaStream_t stream) {
+  horizontal<<<(size_t(r.ow) * (to - from) + 255) / 256, 256, 0, stream>>>(
+      r, from, to);
+  vertical<<<(size_t(r.ow) * (outTo - outFrom) + 255) / 256, 256, 0, stream>>>(
+      r, from, to, outFrom, outTo);
   return cudaGetLastError();
 }

@@ -344,6 +344,7 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Przenieś do &kosza"),QString::fromUtf8("Move to &Trash")},
     {QString::fromUtf8("Nie wybrano pliku."),QString::fromUtf8("No file selected.")},
     {QString::fromUtf8("Miniatury JPEG: nvJPEG/CUDA %1 • CPU fallback %2 • SIMD %3\n%4"),QString::fromUtf8("JPEG thumbnails: nvJPEG/CUDA %1 • CPU fallback %2 • SIMD %3\n%4")},
+    {QString::fromUtf8("Miniatury JPEG: nvJPEG/CUDA %1 • CPU fallback %2 • SIMD %3\nCałe zdjęcia z karty NVIDIA: %4\n%5"),QString::fromUtf8("JPEG thumbnails: nvJPEG/CUDA %1 • CPU fallback %2 • SIMD %3\nWhole photos from the NVIDIA card: %4\n%5")},
     {QString::fromUtf8("Dysk: %1 GiB wolne / %2 GiB"),QString::fromUtf8("Disk: %1 GiB free / %2 GiB")},
     {QString::fromUtf8("Wolne: %1 GiB / %2 GiB"),QString::fromUtf8("Free: %1 GiB / %2 GiB")},
     {QString::fromUtf8("Aparat: %1 %2\nISO: %3  Czas: %4 s  f/%5  %6 mm\n"),QString::fromUtf8("Camera: %1 %2\nISO: %3  Exposure: %4 s  f/%5  %6 mm\n")},

@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vips/vips8>
 struct Info {
   QSize size;
@@ -31,6 +32,16 @@ class Document {
   quint64 materializedBytes = 0;
   std::shared_ptr<std::atomic_bool> cancellation;
   std::map<int, vips::VImage> levels;
+  // A large JPEG shown from a ready preview, for the NVIDIA card to decode
+  // when a finer part of it is needed. Paging through photos stays instant.
+  struct Unread {
+    QString path, profile;
+    vips::VImage header;
+    int orientation = 1;
+  };
+  std::optional<Unread> unread;
+  void replaceOriginal(vips::VImage pixels, int orientation,
+                       const QString &profile);
 
   QCache<QString, QImage> cache{256 * 1024}; // KiB, worker-owned only
 public:

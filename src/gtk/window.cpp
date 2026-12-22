@@ -2510,10 +2510,11 @@ struct PrismWindow::Impl : QObject {
     QObject::connect(thumbnails, &ThumbnailCache::changed, this, [this] {
       Ui::tip(rendererLabel,
               QString("Miniatury JPEG: nvJPEG/CUDA %1 • CPU fallback %2 • SIMD "
-                      "%3\n%4")
+                      "%3\nCałe zdjęcia z karty NVIDIA: %4\n%5")
                   .arg(NvjpegBackend::decoded())
                   .arg(NvjpegBackend::fallbacks())
                   .arg(PixelSimd::backend())
+                  .arg(NvjpegBackend::photos())
                   .arg(NvjpegBackend::diagnostic()));
     });
     QObject::connect(&scan, &QFutureWatcher<QStringList>::finished, this,
