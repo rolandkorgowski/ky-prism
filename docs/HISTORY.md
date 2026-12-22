@@ -65,9 +65,15 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   i próbuje ponownie. Wcześniej jeden taki błąd wyłączał podgląd zdjęć do
   końca pracy programu; teraz kosztuje najwyżej jedno zdjęcie.
 - Tekstury biblioteki mają limit 128 MiB zamiast 2000 sztuk (do 2 GiB).
-- Wycieki: testy silnika i odtwarzacza pod AddressSanitizer i LeakSanitizer nie
-  pokazały żadnego. Po minucie obciążenia bez okna i zwolnieniu pamięci
-  podręcznych proces wracał do 36 MiB.
+- Kafelki widoczne na ekranie nigdy nie ustępują miejsca innym, także ponad
+  limitem karty. Inaczej wypychałyby się nawzajem i wczytywały bez końca.
+- Wycieki: siedem testów silnika i odtwarzacza (bez GPU) pod AddressSanitizer
+  i LeakSanitizer, bez listy wyjątków, nie pokazało żadnego. Po minucie
+  obciążenia bez okna i zwolnieniu pamięci podręcznych proces wracał do
+  36 MiB. Nie obejmuje to okna GTK: tekstury i klatki filmu w oknie sprawdzono
+  tylko w kodzie.
+- Nie sprawdzono: prawdziwego pliku HEIC (brak kodera HEVC, test użył AVIF)
+  ani prawdziwego zawieszonego dysku USB (udawała go kolejka FIFO).
 - Testy: nowy `stall` (kolejka FIFO bez drugiego końca udaje zawieszony dysk),
   rozszerzone `thumbnails`, `video_player` i `gtk_ui`.
 

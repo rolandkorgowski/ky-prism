@@ -62,4 +62,6 @@ public:
   quint64 textureBytes() const;
   // The next `count` uploads find the card out of memory (tests).
   void failUploads(int count);
+  // Another texture limit until the next photo (tests).
+  void limitTextures(quint64 bytes);
 };

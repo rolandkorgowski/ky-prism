@@ -1034,6 +1034,23 @@ void scenario(const QString &photos, const QString &config,
               "the next photo is shown again");
       check(first->textureBytes() > 0 && first->imageSize() == QSize(640, 480),
             "the view recovers with the next photo");
+      // Less room than the screen needs: every visible tile is still loaded
+      // once and stays, instead of pushing the others out for ever.
+      solid(folder + "/duże.jpg", 4000, 3000, {60, 90, 150});
+      window.open(folder + "/duże.jpg");
+      waitFor([&] { return showing("/duże.jpg"); }, "large photo opened");
+      pump(200);
+      waitFor([&] { return !first->busy(); }, "large photo at rest");
+      first->limitTextures(1);
+      first->actual();
+      waitFor([&] {
+        return !first->busy() && window.statusText().startsWith("Gotowe");
+      }, "visible tiles settle above the texture limit", 8000);
+      const auto held = first->textureBytes();
+      pump(400);
+      check(held > 4 * 512 * 512 * 8 && first->textureBytes() == held &&
+                !first->busy(),
+            "visible tiles stay above the texture limit");
     }
     window.open(before);
     waitFor([&] { return window.currentPhoto() == before && !first->busy(); },

@@ -51,7 +51,8 @@ struct PhotoView::Impl : QObject {
   GLuint program = 0, vao = 0, vbo = 0;
   GLint photoUniform = -1, opacityUniform = -1;
   std::map<QString, Texture> textures;
-  quint64 gpuLimit = 768ULL * 1024 * 1024, gpuBytes = 0, clock = 0,
+  static constexpr quint64 fullGpuLimit = 768ULL * 1024 * 1024;
+  quint64 gpuLimit = fullGpuLimit, gpuBytes = 0, clock = 0,
           generation = 0;
   int fbWidth = 0, fbHeight = 0, simulatedFailures = 0;
   // View state (logical pixels)
@@ -288,13 +289,17 @@ struct PhotoView::Impl : QObject {
     textures.clear();
     gpuBytes = 0;
   }
+  QSet<QString> shownKeys() const {
+    QSet<QString> keys;
+    for (const auto &t : visibleTiles())
+      keys.insert(t.key());
+    return keys;
+  }
   // Tiles of the photo that are off screen or of another magnification.
   void dropHiddenTextures() {
     if (!valid() || !gtk_widget_get_realized(area))
       return;
-    QSet<QString> shown;
-    for (const auto &t : visibleTiles())
-      shown.insert(t.key());
+    const auto shown = shownKeys();
     gtk_gl_area_make_current(GTK_GL_AREA(area));
     for (auto it = textures.begin(); it != textures.end();) {
       if (it->second.level < 0 || shown.contains(it->first)) {
@@ -373,13 +378,23 @@ struct PhotoView::Impl : QObject {
     const GLenum internal = norm16 ? GL_RGBA16 : GL_RGBA8,
                  type = norm16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
     const quint64 cost = quint64(pixels.sizeInBytes());
-    while (gpuBytes + cost > gpuLimit && !textures.empty()) {
-      auto oldest = std::min_element(
-          textures.begin(), textures.end(),
-          [](auto &a, auto &b) { return a.second.used < b.second.used; });
-      glDeleteTextures(1, &oldest->second.id);
-      gpuBytes -= oldest->second.bytes;
-      textures.erase(oldest);
+    if (gpuBytes + cost > gpuLimit) {
+      // What is on screen stays, even above the limit: a visible tile that
+      // made room for another one would be asked for again, without end.
+      const auto shown = shownKeys();
+      while (gpuBytes + cost > gpuLimit) {
+        auto oldest = textures.end();
+        for (auto it = textures.begin(); it != textures.end(); ++it)
+          if (it->second.level >= 0 && !shown.contains(it->first) &&
+              (oldest == textures.end() ||
+               it->second.used < oldest->second.used))
+            oldest = it;
+        if (oldest == textures.end())
+          break;
+        glDeleteTextures(1, &oldest->second.id);
+        gpuBytes -= oldest->second.bytes;
+        textures.erase(oldest);
+      }
     }
     Texture tex;
     tex.level = t.level;
@@ -421,7 +436,8 @@ struct PhotoView::Impl : QObject {
     GLenum error = create();
     if (error == GL_OUT_OF_MEMORY) {
       // The card is full (a video, another program): parts of the photo that
-      // are not on screen make room, and fewer of them are kept from now on.
+      // are not on screen make room, and fewer of them are kept from now on
+      // (until the next photo).
       gpuLimit = std::max<quint64>(gpuBytes / 2, 64ULL * 1024 * 1024);
       dropHiddenTextures();
       error = create();
@@ -996,11 +1012,13 @@ void PhotoView::release() {
 }
 void PhotoView::releaseMemory() { d->dropHiddenTextures(); }
 void PhotoView::failUploads(int count) { d->simulatedFailures = count; }
+void PhotoView::limitTextures(quint64 bytes) { d->gpuLimit = bytes; }
 void PhotoView::open(const QString &path, const QString &displayProfile) {
   // Memory that was missing for the last photo may be free again.
   if (d->outOfMemory)
     d->failed = d->outOfMemory = false;
   d->noDetail = false;
+  d->gpuLimit = Impl::fullGpuLimit;
   if (d->failed) {
     d->setLoading(false);
     d->emitStatus("GPU nie jest gotowe. Sprawdź obsługę OpenGL 3.3 i uruchom "
