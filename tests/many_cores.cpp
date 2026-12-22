@@ -1,14 +1,16 @@
 // Large photographs decoded by all cores: JPEG files cut at their restart
-// markers. The pictures must be those the ordinary
+// markers and uncompressed TIFF files. The pictures must be those the ordinary
 // way gives, and a damaged file must end there, never in a crash or a hang.
 #include "document.h"
 #include "jpeg_parallel.h"
 #include "jpeg_pieces.h"
+#include "tiff_rows.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QtEndian>
 #include <algorithm>
 #include <cmath>
 #include <cstdio> // jpeglib.h needs it
@@ -211,6 +213,45 @@ void opened(const QString &directory, const Bytes &rgb) {
   check(again.tile(0, 2, 3).image == slow.tile(0, 2, 3).image &&
             JpegParallel::photos() == counted + 1,
         "detail behind a ready preview");
+  // From a preview far smaller than decoders reduce to, to the whole photo,
+  // and every size that is shown while zooming in.
+  for (const auto &[edge, view] :
+       {std::pair{64, QSize(40, 30)}, {256, QSize(200, 150)},
+        {2048, QSize(1200, 900)}, {4096, QSize(3000, 3000)}}) {
+    QList<QImage> shown[2];
+    for (int waited = 0; waited < 2; ++waited) {
+      Document::clearSharedPreviews();
+      std::function<void(const Info &)> early;
+      if (waited)
+        early = [](const Info &) {};
+      Document document;
+      const auto taken = JpegParallel::photos();
+      shown[waited].append(
+          document.open(path, {}, running, early, edge, view).preview);
+      check(JpegParallel::photos() == taken + quint64(waited),
+            "who decodes a photo of another size");
+      for (int level = 0; level < 5; ++level)
+        shown[waited].append(document.tile(level, 0, 0).image);
+    }
+    for (int i = 0; i < 6; ++i) {
+      const auto &one = shown[0].at(i), &all = shown[1].at(i);
+      const bool alike = one.size() == all.size() && !one.isNull();
+      const double off =
+          alike ? difference<quint16>(one.constBits(), all.constBits(),
+                                      size_t(one.sizeInBytes()) / 2)
+                      .mean
+                : 1e9;
+      check(off < 500 && (i != 1 || off == 0),
+            QString("preview %1, %2: %3x%4 and %5x%6, off by %7")
+                .arg(edge)
+                .arg(i ? QString("part at level %1").arg(i - 1) : "preview")
+                .arg(one.width())
+                .arg(one.height())
+                .arg(all.width())
+                .arg(all.height())
+                .arg(off));
+    }
+  }
 }
 void damagedJpeg(const QString &directory, const Bytes &rgb) {
   const auto good = jpeg(rgb, W, H, {"420", 2, 2, -1});
@@ -341,6 +382,216 @@ void cancelled(const QString &directory, const Bytes &rgb) {
     stop.join();
   }
 }
+
+// ---------------------------------------------------------------- TIFF ---
+struct Plain {
+  const char *name;
+  int bits = 16;
+  bool big = false; // most significant byte first
+  int perStrip = 1;
+  int gap = 0; // bytes between strips
+  int orientation = 1;
+};
+QByteArray tiff(const Bytes &rgb, int w, int h, const Plain &kind) {
+  auto put = [&](QByteArray &to, quint32 value, int size) {
+    char b[4];
+    if (size == 2)
+      kind.big ? qToBigEndian(quint16(value), b) : qToLittleEndian(quint16(value), b);
+    else
+      kind.big ? qToBigEndian(value, b) : qToLittleEndian(value, b);
+    to.append(b, size);
+  };
+  const int strips = (h + kind.perStrip - 1) / kind.perStrip;
+  QByteArray out(kind.big ? "MM" : "II"), pixels, offsets, lengths;
+  put(out, 42, 2);
+  const qsizetype row = qsizetype(w) * 3 * kind.bits / 8;
+  // Header, pixels, then the lists and the directory.
+  quint32 at = 8;
+  for (int s = 0; s < strips; ++s) {
+    const int first = s * kind.perStrip, last = std::min(h, first + kind.perStrip);
+    put(offsets, at, 4);
+    put(lengths, quint32((last - first) * row), 4);
+    for (int y = first; y < last; ++y)
+      for (int i = 0; i < w * 3; ++i) {
+        const uchar v = rgb[size_t(y) * size_t(w) * 3 + size_t(i)];
+        if (kind.bits == 8)
+          pixels.append(char(v));
+        else
+          put(pixels, quint32(v) * 257 + quint32((i * 31 + y) % 97), 2);
+      }
+    pixels.append(kind.gap, char(0x55));
+    at += quint32((last - first) * row + kind.gap);
+  }
+  if (at % 2) {
+    pixels.append('\0');
+    ++at;
+  }
+  const quint32 bitsAt = at, offsetsAt = at + 6 + 2, lengthsAt = offsetsAt + quint32(offsets.size()),
+                directory = lengthsAt + quint32(lengths.size());
+  put(out, directory, 4);
+  out += pixels;
+  for (int i = 0; i < 4; ++i)
+    put(out, quint32(kind.bits), 2);
+  out += offsets + lengths;
+  const bool single = strips == 1;
+  put(out, 11, 2);
+  auto field = [&](int tag, int type, quint32 count, quint32 value) {
+    put(out, quint32(tag), 2);
+    put(out, quint32(type), 2);
+    put(out, count, 4);
+    if (type == 3 && count == 1) {
+      put(out, value, 2);
+      put(out, 0, 2);
+    } else
+      put(out, value, 4);
+  };
+  field(256, 4, 1, quint32(w));
+  field(257, 4, 1, quint32(h));
+  field(258, 3, 3, bitsAt);
+  field(259, 3, 1, 1);
+  field(262, 3, 1, 2);
+  field(273, 4, quint32(strips), single ? 8 : offsetsAt);
+  field(274, 3, 1, quint32(kind.orientation));
+  field(277, 3, 1, 3);
+  field(278, 4, 1, quint32(kind.perStrip));
+  field(279, 4, quint32(strips), single ? quint32(h * row) : lengthsAt);
+  field(284, 3, 1, 1);
+  put(out, 0, 4);
+  return out;
+}
+void tiffs(const QString &directory) {
+  const int w = 4000, h = 2400;
+  const auto rgb = scenery(w, h);
+  const Plain kinds[] = {{"16 bit, one strip", 16, false, h},
+                         {"16 bit, most significant first", 16, true, h},
+                         {"8 bit, a strip per row", 8, false, 1},
+                         {"16 bit, strips apart", 16, true, 7, 10},
+                         {"turned", 8, false, 100, 0, 6}};
+  for (const auto &kind : kinds) {
+    const QString name = QString("TIFF %1: ").arg(kind.name);
+    const auto path = store(directory + "/plain.tif", tiff(rgb, w, h, kind));
+    QImage shown[2];
+    const auto before = TiffRows::photos();
+    for (int waited = 0; waited < 2; ++waited) {
+      Document::clearSharedPreviews();
+      Document document;
+      std::function<void(const Info &)> early;
+      if (waited)
+        early = [](const Info &) {};
+      const auto info = document.open(path, {}, running, early, 1024, {500, 500});
+      shown[waited] = info.preview;
+      check(info.size == (kind.orientation == 6 ? QSize(h, w) : QSize(w, h)),
+            name + "size");
+    }
+    check(TiffRows::photos() == before + 1, name + "not read by all cores");
+    // The size divides evenly, so both reduce the same way.
+    const bool alike = shown[0].size() == shown[1].size();
+    const auto off =
+        alike ? difference<quint16>(shown[0].constBits(), shown[1].constBits(),
+                                    size_t(shown[0].sizeInBytes()) / 2)
+              : Difference{1e9, 0};
+    check(alike && off.mean < 3,
+          name + QString("other preview than libvips, %1").arg(off.mean));
+  }
+  // Every pixel from its place, also when nothing divides evenly.
+  {
+    const int ow = 3607, oh = 2411;
+    Bytes ramp(size_t(ow) * size_t(oh) * 3);
+    for (int y = 0; y < oh; ++y)
+      for (int x = 0; x < ow; ++x) {
+        auto *p = ramp.data() + (size_t(y) * size_t(ow) + size_t(x)) * 3;
+        p[0] = uchar(x * 255 / ow);
+        p[1] = uchar(y * 255 / oh);
+        p[2] = 128;
+      }
+    const auto path = store(directory + "/ramp.tif",
+                            tiff(ramp, ow, oh, {"ramp", 8, false, 64}));
+    const auto header = VImage::tiffload(path.toUtf8().constData());
+    const QSize size(902, 602);
+    const auto image = TiffRows::reduced(path, header, size, running);
+    check(image.get_image() && image.width() == 902 && image.height() == 602,
+          "odd TIFF not reduced");
+    if (image.get_image()) {
+      double worst = 0;
+      for (const double f : {0.0, 0.3, 0.7, 1.0}) {
+        const int x = int(f * 901), y = int(f * 601);
+        const auto pixel = image(x, y);
+        // The middle of what the pixel covers; the steps are 257 high.
+        worst = std::max({worst,
+                          std::abs(pixel[0] - ((x + .5) / 902 * 65535 - 128)),
+                          std::abs(pixel[1] - ((y + .5) / 602 * 65535 - 128)),
+                          std::abs(pixel[2] - 128 * 257)});
+      }
+      check(worst < 200, QString("odd TIFF: moved, %1").arg(worst));
+    }
+  }
+}
+void damagedTiff(const QString &directory) {
+  const int w = 4000, h = 2400;
+  const auto rgb = scenery(w, h);
+  const auto good = tiff(rgb, w, h, {"strips", 8, false, 24});
+  const auto path = store(directory + "/damaged.tif", good);
+  const auto header = VImage::tiffload(path.toUtf8().constData());
+  const QSize size(1000, 600);
+  auto read = [&](const QByteArray &bytes) {
+    store(path, bytes);
+    return TiffRows::reduced(path, header, size, running);
+  };
+  const auto reference = raw(read(good));
+  check(!reference.isEmpty(), "plain TIFF not read");
+  check(!read(good.left(good.size() / 2)).get_image(), "TIFF cut in half read");
+  check(!read(good.left(good.size() - 100)).get_image(),
+        "TIFF without its directory read");
+  const auto cancel = std::make_shared<std::atomic_bool>(true);
+  store(path, good);
+  check(!TiffRows::reduced(path, header, size, cancel).get_image(),
+        "cancelled TIFF read");
+  // Behind the pixels: bits, lists of strips, directory.
+  const qsizetype notes = 8 + qsizetype(w) * h * 3;
+  std::minstd_rand chance(3);
+  QFile file(path);
+  int given = 0;
+  for (int n = 0; n < 1500; ++n) {
+    // Only the changed bytes are written: the file has 29 MB.
+    check(file.open(QIODevice::ReadWrite), "damaged TIFF opened");
+    QList<qsizetype> changed;
+    for (int k = int(chance() % 3); k >= 0; --k) {
+      const auto at = chance() % 5
+                          ? notes + qsizetype(chance() % unsigned(good.size() - notes))
+                          : qsizetype(chance() % 8);
+      const char value = char(chance() & 0xff);
+      file.seek(at);
+      file.write(&value, 1);
+      changed.append(at);
+    }
+    file.close();
+    given += TiffRows::reduced(path, header, size, running).get_image() != nullptr;
+    check(file.open(QIODevice::ReadWrite), "damaged TIFF opened");
+    for (const auto at : changed) {
+      file.seek(at);
+      file.write(good.constData() + at, 1);
+    }
+    file.close();
+  }
+  check(raw(TiffRows::reduced(path, header, size, running)) == reference,
+        "TIFF differs after it was repaired");
+  check(given < 1500, "no damage was noticed");
+  // Kinds left to libvips.
+  auto image = VImage::new_from_memory(const_cast<uchar *>(rgb.data()), rgb.size(),
+                                       w, h, 3, VIPS_FORMAT_UCHAR)
+                   .copy(VImage::option()->set("interpretation",
+                                               VIPS_INTERPRETATION_sRGB));
+  const auto other = directory + "/other.tif";
+  auto refuses = [&](const char *name, vips::VOption *options) {
+    image.tiffsave(other.toUtf8().constData(), options);
+    const auto opened = VImage::tiffload(other.toUtf8().constData());
+    check(!TiffRows::reduced(other, opened, size, running).get_image(),
+          QString("TIFF %1 taken for a plain one").arg(name));
+  };
+  refuses("compressed", VImage::option()->set(
+                            "compression", VIPS_FOREIGN_TIFF_COMPRESSION_DEFLATE));
+  refuses("tiled", VImage::option()->set("tile", true));
+}
 } // namespace
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
@@ -361,6 +612,8 @@ int main(int argc, char **argv) {
     std::puts("SKIP: one core");
     return failures ? 1 : 77;
   }
+  tiffs(directory.path());
+  damagedTiff(directory.path());
   {
     const auto rgb = scenery(W, H);
     pictures(directory.path(), rgb);
@@ -381,6 +634,6 @@ int main(int argc, char **argv) {
 #endif
   }
   if (!failures)
-    std::puts("PASS: JPEG by all cores");
+    std::puts("PASS: JPEG and TIFF by all cores");
   return failures ? 1 : 0;
 }

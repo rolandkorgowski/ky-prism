@@ -3,6 +3,7 @@
 #include "jpeg_parallel.h"
 #include "nvjpeg_backend.h"
 #include "raster_source.h"
+#include "tiff_rows.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -663,14 +664,32 @@ Info Document::open(const QString &path, const QString &profile,
       ++level;
     // Reduced first, then converted, as a JPEG is: the colours of 100 Mpx took
     // longer than everything else together.
+    const auto sharp = [] {
+      return VImage::option()->set("kernel", VIPS_KERNEL_LANCZOS3);
+    };
     QString ignored;
-    preview = level ? displayImage(deepened(stored).resize(
-                                       std::ldexp(1.0, -level),
-                                       VImage::option()->set(
-                                           "kernel", VIPS_KERNEL_LANCZOS3)),
-                                   profile, ignored)
-                    : original;
-    entry.levelImage = pixels(preview, cancel, threads);
+    VImage quick;
+    // As libvips reduces too: means first, and the last two times with
+    // Lanczos3.
+    const double divisor = std::ldexp(1.0, level);
+    const QSize aim(std::max(1, int(std::round(header.width() / divisor))),
+                    std::max(1, int(std::round(header.height() / divisor))));
+    if (level > 1 && !raw && earlyPreview)
+      quick = TiffRows::reduced(path, header, aim * 2, cancel);
+    if (cancel->load())
+      fail("Anulowano");
+    if (quick.get_image()) {
+      quick = quick.resize(0.5, sharp());
+      preview = displayImage(quick, profile, ignored);
+      entry.levelImage =
+          turnedPixels(pixels(preview, cancel, threads), orientation, cancel);
+    } else {
+      preview = level ? displayImage(deepened(stored).resize(
+                                         std::ldexp(1.0, -level), sharp()),
+                                     profile, ignored)
+                      : original;
+      entry.levelImage = pixels(preview, cancel, threads);
+    }
     entry.level = level;
     preview = imageFromPixels(entry.levelImage);
     levels[level] = preview;

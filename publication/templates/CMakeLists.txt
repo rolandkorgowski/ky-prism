@@ -25,7 +25,7 @@ endif()
 add_library(prism_engine STATIC
   src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
   src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
-  src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp
+  src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp src/tiff_rows.cpp
   src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp
   src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
   src/system_memory.cpp)

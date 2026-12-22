@@ -228,9 +228,11 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Stabilność: 309 otwarć zdjęć 65–102 Mpx i TIFF z kartą i 245 bez niej, co
   trzecie anulowane: 0 błędów, RAM po każdej części 216 albo 48 MiB. Dwa
   podglądy i trzy wątki miniatur naraz, 33 s: 0 błędów, RAM 219–220 MiB, karta
-  160 MiB. AddressSanitizer, UBSan i ThreadSanitizer: nic w naszym kodzie (na
-  karcie te same 48 bajtów biblioteki NVIDII na zdjęcie co wcześniej).
+  160 MiB. AddressSanitizer i UBSan: nic w naszym kodzie; biblioteka NVIDII gubi
+  jak dotąd 48 bajtów na zdjęcie, mimo wielu wątków. ThreadSanitizer (droga
+  procesora) zgłasza tylko tablicę nazw w GLib, której blokad nie widzi.
 - Test `many_cores`: piksele (4:4:4, 4:2:2, 4:4:0, 4:2:0, nieparzyste wymiary),
+  podgląd i części zdjęcia w pięciu wielkościach okna,
   8000 losowo uszkodzonych małych plików, 20 uszkodzonych dużych, anulowanie,
   mało pamięci. `nvjpeg_gpu` porównuje kawałki z całością na karcie.
 - Uszkodzony plik: brak znacznika, zła numeracja, ucięcie albo jedno
@@ -245,6 +247,21 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   Vega (osobna karta) nie ma dekodera JPEG, a układy AMD do Navi 1x mają limit
   od 4096 do 8192 pikseli. Rysowanie, powiększanie i filmy idą jak dotąd przez
   kartę.
+
+### TIFF bez kompresji czytany wieloma wątkami
+
+- Podgląd dużego (od 8 Mpx) nieskompresowanego TIFF RGB, 8 albo 16 bitów,
+  czytają i zmniejszają wszystkie rdzenie (`src/tiff_rows.cpp`). Inne odmiany
+  (kompresja, kafelki, CMYK, przezroczystość, BigTIFF) czyta jak dotąd libvips.
+- TIFF 16-bit 117 Mpx, 667 MiB: podgląd po 0,16 s zamiast 0,73 s; mniejszy
+  podgląd (okno 1200 px) 0,07 s zamiast 0,47 s.
+- Każdy piksel podglądu to średnia dokładnie tego pola, które zajmuje. Przy
+  wymiarach niepodzielnych przez stopień zmniejszenia dotychczasowy podgląd
+  miał brzegi przesunięte do 1,2 piksela oryginału. Odległość od wzorca (czysty
+  Lanczos, skala 0–65535): próbka H6D-100c 61 i 63 (dotąd 63 i 62), obraz
+  6001×4003 76 i 124 (dotąd 136 i 292).
+- Katalog pliku jest sprawdzany przed czytaniem: każdy pasek musi leżeć
+  w pliku. Plik skrócony w trakcie czytania daje zwykły błąd.
 
 ### Sprawdzenie stabilności tych zmian
 
