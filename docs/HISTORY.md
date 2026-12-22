@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.19.2 — program znikał podczas przewijania folderu ze zdjęciami HEIC/AVIF
+## 0.20.0 — szybkie duże zdjęcia i koniec znikania programu w dużych folderach
 
 - Zgłoszenie: program zaciął się i wyłączył podczas przeglądania dużego
   folderu zdjęć i filmów. Dziennik systemu miał z tej chwili jeden wpis:
@@ -1710,8 +1710,8 @@ przy dekodowaniu, zachowując orientację i konwersję ICC do sRGB. Oryginały i
 renderowanie głównego zdjęcia pozostają niezmienione.
 
 Cache RAM przydziela się na żądanie: domyślny budżet to 1/32 RAM, ograniczony
-do 128–1024 MiB (po 0.19.2 więcej, gdy pamięć jest wolna).
-`PRISM_THUMB_RAM_MIB=256 ky-prism` ustawia stały budżet. Osobny cache dyskowy (po 0.19.2 JPEG, wcześniej bezstratny) jest w
+do 128–1024 MiB (od 0.20.0 więcej, gdy pamięć jest wolna).
+`PRISM_THUMB_RAM_MIB=256 ky-prism` ustawia stały budżet. Osobny cache dyskowy (od 0.20.0 JPEG, wcześniej bezstratny) jest w
 `~/.cache/ky-prism/thumbnails-v3` (lub XDG_CACHE_HOME). Ma około 1 GiB limitu,
 który może być chwilowo przekroczony.
 Usuwane są najstarsze zapisane pliki. Cache można bezpiecznie usunąć; nie jest
