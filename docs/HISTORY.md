@@ -166,6 +166,20 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Plik `.fff` z trybu multi-shot (H6D-100cMS, sześć kanałów) nadal pokazuje
   tylko miniaturę i komunikat: LibRaw go nie obsługuje.
 
+### Sprawdzenie stabilności tych zmian
+
+- AddressSanitizer, LeakSanitizer i UBSan bez wyjątków: `formats`, `stall`,
+  `raster_source`, `video`, `nvjpeg --cpu` i osobny test ze skokami pamięci
+  (od pełnej do prawie żadnej co 0,12 s, przewijanie 700 plików): 0 błędów,
+  0 wycieków.
+- Ten sam test na RTX i bez niego: po zamknięciu pamięci podręcznej proces ma
+  217 MiB (z CUDA) albo 51 MiB. 200 cykli oddania i ponownego wzięcia pamięci
+  karty: RAM i VRAM bez zmian. Samego modułu CUDA nie da się objąć ASan.
+- AMD: karty AMD nie było do dyspozycji. Sprawdzono ścieżkę bez NVIDII na tym
+  komputerze (`PRISM_JPEG_BACKEND=cpu`, `PRISM_VIDEO_GPU=0`): testy
+  przechodzą. Filmy na AMD dekoduje VA-API: w źródłach GStreamera 1.24 i 1.28
+  te dekodery mają wyższy priorytet niż procesor, więc są wybierane same.
+
 ## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał

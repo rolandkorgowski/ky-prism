@@ -69,6 +69,10 @@ Dekodery NVIDIA (NVDEC) są w `gstreamer1.0-plugins-bad` / `gst-plugins-bad-libs
 / `gstreamer1-plugins-bad-free` i działają ze sterownikiem NVIDIA; na BSD ich
 nie ma.
 
+Na kartach AMD i Intel filmy dekoduje VA-API (wtyczka `va` z tych samych
+pakietów, wybierana sama). Potrzebny jest sterownik VA-API: na Ubuntu z kartą
+AMD pakiet `mesa-va-drivers`. Bez niego filmy dekoduje procesor.
+
 ### FreeBSD i OpenBSD: po co root i dwa warianty
 
 **Root jest potrzebny wyłącznie do instalacji pakietów systemowych**: GTK,
