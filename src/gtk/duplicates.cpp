@@ -239,6 +239,11 @@ struct DuplicatesDialog::Impl : QObject {
     gtk_widget_set_sensitive(list, idle);
     gtk_widget_set_sensitive(remove, idle && markedFiles > 0);
     gtk_widget_set_sensitive(cancel, TRUE);
+    // One emphasised button at a time: first the search, then the trash.
+    Gx::setClass(start, "suggested", groups.empty());
+    Ui::text(Ui::buttonLabel(start),
+             groups.empty() ? "&Szukaj" : "&Szukaj ponownie");
+    Gx::setClass(remove, "armed", markedFiles > 0);
     Ui::text(Ui::buttonLabel(cancel), state == Idle ? "Z&amknij" : "&Anuluj");
     Ui::text(Ui::buttonLabel(remove),
              markedFiles ? QString("Do &kosza: %1 (%2)")
@@ -398,6 +403,7 @@ struct DuplicatesDialog::Impl : QObject {
     row->spare = Ui::button({}, "Zaznacz zbędne", {},
                             [this, row] { toggleGroup(row->group); });
     gtk_widget_set_focusable(row->spare, FALSE);
+    gtk_widget_set_size_request(row->spare, 136, -1);
     gtk_widget_set_valign(row->spare, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(row->head), row->spare);
     gtk_box_append(GTK_BOX(row->content), row->head);
@@ -432,7 +438,19 @@ struct DuplicatesDialog::Impl : QObject {
     gtk_widget_set_valign(row->badge, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(row->file), row->badge);
     auto *click = gtk_gesture_click_new();
-    Gx::on(click, "released", [this, row] { toggle(row->group, row->path, row); });
+    g_object_set_data(G_OBJECT(click), "prism-dialog", this);
+    Gx::connect(
+        click, "released",
+        +[](GtkGestureClick *gesture, int, double x, double y, gpointer data) {
+          auto *row = static_cast<Row *>(data);
+          auto *self = static_cast<Impl *>(
+              g_object_get_data(G_OBJECT(gesture), "prism-dialog"));
+          auto *hit = gtk_widget_pick(row->file, x, y, GTK_PICK_DEFAULT);
+          if (!hit || (!GTK_IS_BUTTON(hit) &&
+                       !gtk_widget_get_ancestor(hit, GTK_TYPE_BUTTON)))
+            self->toggle(row->group, row->path, row);
+        },
+        row);
     gtk_widget_add_controller(row->file, GTK_EVENT_CONTROLLER(click));
     gtk_box_append(GTK_BOX(row->content), row->file);
     return row;
@@ -952,17 +970,27 @@ struct DuplicatesDialog::Impl : QObject {
                        720, true);
     *s.close = [this] { requestClose(); };
 
+    // The place is one field: a click anywhere on it changes the folder.
     auto *where = Gx::hbox(8);
+    choose = gtk_button_new();
+    Gx::addClass(choose, "prism-dup-place");
+    gtk_widget_set_hexpand(choose, TRUE);
+    auto *field = Gx::hbox(10);
+    gtk_box_append(GTK_BOX(field), Icons::create("folder"));
     folder = Ui::label("Katalog do przeszukania nie został wybrany");
     gtk_label_set_ellipsize(GTK_LABEL(folder), PANGO_ELLIPSIZE_START);
+    gtk_label_set_xalign(GTK_LABEL(folder), 0.0f);
     gtk_widget_set_hexpand(folder, TRUE);
-    auto *card = Gx::hbox();
-    Gx::addClass(card, "prism-card");
-    Gx::addClass(card, "prism-dup-folderline");
-    gtk_widget_set_hexpand(card, TRUE);
-    gtk_box_append(GTK_BOX(card), folder);
-    gtk_box_append(GTK_BOX(where), card);
-    choose = Ui::button("folder", "&Wybierz katalog", {}, [this] {
+    gtk_box_append(GTK_BOX(field), folder);
+    auto *change = Ui::label("", "prism-dup-change");
+    gtk_label_set_use_underline(GTK_LABEL(change), TRUE);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(change), choose);
+    Ui::text(change, "Z&mień");
+    gtk_box_append(GTK_BOX(field), change);
+    gtk_button_set_child(GTK_BUTTON(choose), field);
+    Ui::tip(choose, "Wybierz katalog do przeszukania");
+    Ui::accessible(choose, "Wybierz katalog do przeszukania");
+    Gx::on(choose, "clicked", [this] {
       Dialogs::chooseFolder(s.window, "Gdzie szukać duplikatów?", root,
                             [this, live = alive](QString directory) {
                               if (*live && !directory.isEmpty())
@@ -970,9 +998,9 @@ struct DuplicatesDialog::Impl : QObject {
                             });
     });
     gtk_box_append(GTK_BOX(where), choose);
-    start = Ui::button("search", "&Rozpocznij wyszukiwanie", {},
-                       [this] { startSearch(); });
-    Gx::addClass(start, "suggested");
+    start = Ui::button("search", "&Szukaj", {}, [this] { startSearch(); });
+    // Wide enough for both captions: nothing moves when it changes.
+    gtk_widget_set_size_request(start, 176, -1);
     gtk_box_append(GTK_BOX(where), start);
     gtk_box_append(GTK_BOX(s.body), where);
 
@@ -987,7 +1015,7 @@ struct DuplicatesDialog::Impl : QObject {
                   paragraph("Zdjęcia i filmy o identycznej zawartości",
                             "prism-dup-title"),
                   paragraph("Nazwa nie ma znaczenia: znajdę też kopie takie jak "
-                            "„IMG_1 (1).jpg”. Pliki tylko podobne nie są "
+                            "„IMG_1 (1).jpg”.\nPliki tylko podobne nie są "
                             "duplikatami. Nic nie trafi do kosza bez pytania.",
                             "prism-dim")}),
         "start");
@@ -1003,18 +1031,25 @@ struct DuplicatesDialog::Impl : QObject {
         GTK_STACK(pages),
         centered({Icons::create("checked", 72), emptyTitle, emptyText}), "empty");
 
-    auto *results = Gx::vbox(8);
+    auto *results = Gx::vbox();
+    Gx::addClass(results, "prism-card");
+    Gx::addClass(results, "prism-dup-frame");
     auto *bar = Gx::hbox(8);
-    summary = cell("prism-dup-title", PANGO_ELLIPSIZE_END);
+    Gx::addClass(bar, "prism-dup-bar");
+    summary = cell("prism-dup-summary", PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(summary, TRUE);
     gtk_box_append(GTK_BOX(bar), summary);
-    markAll = Ui::button("checked", "Zaznacz &zbędne kopie",
+    auto *choosing = Gx::hbox(2);
+    Gx::addClass(choosing, "toolgroup");
+    gtk_widget_set_valign(choosing, GTK_ALIGN_CENTER);
+    markAll = Ui::button("checked", "Zaznacz &zbędne",
                          "Zostawia po jednej kopii w każdej grupie • Ctrl+A",
                          [this] { markEverything(true); });
-    unmark = Ui::button({}, "&Odznacz wszystko", {},
+    unmark = Ui::button({}, "&Odznacz", "Usuwa wszystkie zaznaczenia",
                         [this] { markEverything(false); });
-    gtk_box_append(GTK_BOX(bar), markAll);
-    gtk_box_append(GTK_BOX(bar), unmark);
+    gtk_box_append(GTK_BOX(choosing), markAll);
+    gtk_box_append(GTK_BOX(choosing), unmark);
+    gtk_box_append(GTK_BOX(bar), choosing);
     gtk_box_append(GTK_BOX(results), bar);
     store = g_list_store_new(prism_copy_get_type());
     selection = gtk_single_selection_new(G_LIST_MODEL(g_object_ref(store)));
@@ -1048,11 +1083,7 @@ struct DuplicatesDialog::Impl : QObject {
                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
     gtk_widget_set_vexpand(scroll, TRUE);
-    auto *frame = Gx::vbox();
-    Gx::addClass(frame, "prism-card");
-    Gx::addClass(frame, "prism-dup-frame");
-    gtk_box_append(GTK_BOX(frame), scroll);
-    gtk_box_append(GTK_BOX(results), frame);
+    gtk_box_append(GTK_BOX(results), scroll);
     gtk_stack_add_named(GTK_STACK(pages), results, "results");
     gtk_box_append(GTK_BOX(s.body), pages);
 

@@ -85,7 +85,8 @@ python3 -B i18n/generate.py      # po zmianie i18n/en.json
     atomowo (`FileOps::copyItems`) i tylko plik, który się nie zmienił od
     pytania;
   - Delete (oraz „Do kosza” w duplikatach) przenosi pliki do kosza
-    systemowego (`FileOps::trashItems`, `QFile::moveToTrash`). Domyślna
+    systemowego (`FileOps::trashItems`, w duplikatach `FileOps::trashCopies`,
+    obie przez `QFile::moveToTrash`). Domyślna
     odpowiedź to Anuluj. Przenoszone są tylko zwykłe pliki, które się nie
     zmieniły od pytania. Nic nie jest usuwane trwale: gdy kosza nie da się
     użyć, plik zostaje na miejscu.

@@ -175,7 +175,6 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("BIBLIOTEKA  /  PORZĄDKOWANIE"),QString::fromUtf8("LIBRARY  /  ORGANIZE")},
     {QString::fromUtf8("Znajdź duplikaty"),QString::fromUtf8("Find duplicates")},
     {QString::fromUtf8("Utwórz kopię zdjęć"),QString::fromUtf8("Create photo copies")},
-    {QString::fromUtf8("&Rozpocznij wyszukiwanie"),QString::fromUtf8("&Start search")},
     {QString::fromUtf8("Wybierz miejsce zapisania kopii. Oryginał pozostanie bez zmian."),QString::fromUtf8("Choose where to save the copy. The original will remain unchanged.")},
     {QString::fromUtf8("Katalog do przeszukania nie został wybrany"),QString::fromUtf8("No folder selected for searching")},
     {QString::fromUtf8("Miejsce zapisu nie zostało wybrane"),QString::fromUtf8("No destination selected")},
@@ -706,8 +705,6 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("po %1"),QString::fromUtf8("%1 each")},
     {QString::fromUtf8("Odznacz"),QString::fromUtf8("Clear")},
     {QString::fromUtf8("Zaznacz zbędne"),QString::fromUtf8("Choose spare ones")},
-    {QString::fromUtf8("Zaznacz &zbędne kopie"),QString::fromUtf8("Choose &spare copies")},
-    {QString::fromUtf8("&Odznacz wszystko"),QString::fromUtf8("Clear &all")},
     {QString::fromUtf8("Zostawia po jednej kopii w każdej grupie • Ctrl+A"),QString::fromUtf8("Keeps one copy in every group • Ctrl+A")},
     {QString::fromUtf8("Zaznacz wszystkie kopie z tego folderu"),QString::fromUtf8("Choose all copies from this folder")},
     {QString::fromUtf8("wybrany katalog"),QString::fromUtf8("selected folder")},
@@ -737,9 +734,15 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Porządek zrobiony"),QString::fromUtf8("All tidy")},
     {QString::fromUtf8("W tym katalogu nie ma już duplikatów."),QString::fromUtf8("There are no more duplicates in this folder.")},
     {QString::fromUtf8("Zdjęcia i filmy o identycznej zawartości"),QString::fromUtf8("Photos and videos with identical content")},
-    {QString::fromUtf8("Nazwa nie ma znaczenia: znajdę też kopie takie jak „IMG_1 (1).jpg”. Pliki tylko podobne nie są duplikatami. Nic nie trafi do kosza bez pytania."),QString::fromUtf8("Names do not matter: copies such as “IMG_1 (1).jpg” are found too. Files that only look alike are not duplicates. Nothing goes to the Trash without asking.")},
     {QString::fromUtf8("Identyczność: ta sama zawartość, bez względu na nazwę. Wskaż katalog. Przenoszenie do kosza wymaga dodatkowego potwierdzenia."),QString::fromUtf8("Matching means the same content, whatever the name. Choose a folder. Moving to Trash requires another confirmation.")},
     {QString::fromUtf8("Nie znaleziono duplikatów. Duplikat to zdjęcie lub film o tej samej zawartości w innym miejscu wybranego katalogu lub jego podkatalogów."),QString::fromUtf8("No duplicates found. A duplicate is a photo or video with the same content elsewhere in the selected folder or its subfolders.")},
+    {QString::fromUtf8("Nazwa nie ma znaczenia: znajdę też kopie takie jak „IMG_1 (1).jpg”.\nPliki tylko podobne nie są duplikatami. Nic nie trafi do kosza bez pytania."),QString::fromUtf8("Names do not matter: copies such as “IMG_1 (1).jpg” are found too.\nFiles that only look alike are not duplicates. Nothing goes to the Trash without asking.")},
+    {QString::fromUtf8("Z&mień"),QString::fromUtf8("Ch&ange")},
+    {QString::fromUtf8("Wybierz katalog do przeszukania"),QString::fromUtf8("Choose the folder to search")},
+    {QString::fromUtf8("&Szukaj ponownie"),QString::fromUtf8("&Search again")},
+    {QString::fromUtf8("Zaznacz &zbędne"),QString::fromUtf8("Choose &spare")},
+    {QString::fromUtf8("&Odznacz"),QString::fromUtf8("&Clear")},
+    {QString::fromUtf8("Usuwa wszystkie zaznaczenia"),QString::fromUtf8("Clears every choice")},
   };
   return data;
 }

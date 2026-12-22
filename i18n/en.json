@@ -169,7 +169,6 @@
   "BIBLIOTEKA  /  PORZĄDKOWANIE": "LIBRARY  /  ORGANIZE",
   "Znajdź duplikaty": "Find duplicates",
   "Utwórz kopię zdjęć": "Create photo copies",
-  "&Rozpocznij wyszukiwanie": "&Start search",
   "Wybierz miejsce zapisania kopii. Oryginał pozostanie bez zmian.": "Choose where to save the copy. The original will remain unchanged.",
   "Katalog do przeszukania nie został wybrany": "No folder selected for searching",
   "Miejsce zapisu nie zostało wybrane": "No destination selected",
@@ -700,8 +699,6 @@
   "po %1": "%1 each",
   "Odznacz": "Clear",
   "Zaznacz zbędne": "Choose spare ones",
-  "Zaznacz &zbędne kopie": "Choose &spare copies",
-  "&Odznacz wszystko": "Clear &all",
   "Zostawia po jednej kopii w każdej grupie • Ctrl+A": "Keeps one copy in every group • Ctrl+A",
   "Zaznacz wszystkie kopie z tego folderu": "Choose all copies from this folder",
   "wybrany katalog": "selected folder",
@@ -731,7 +728,13 @@
   "Porządek zrobiony": "All tidy",
   "W tym katalogu nie ma już duplikatów.": "There are no more duplicates in this folder.",
   "Zdjęcia i filmy o identycznej zawartości": "Photos and videos with identical content",
-  "Nazwa nie ma znaczenia: znajdę też kopie takie jak „IMG_1 (1).jpg”. Pliki tylko podobne nie są duplikatami. Nic nie trafi do kosza bez pytania.": "Names do not matter: copies such as “IMG_1 (1).jpg” are found too. Files that only look alike are not duplicates. Nothing goes to the Trash without asking.",
   "Identyczność: ta sama zawartość, bez względu na nazwę. Wskaż katalog. Przenoszenie do kosza wymaga dodatkowego potwierdzenia.": "Matching means the same content, whatever the name. Choose a folder. Moving to Trash requires another confirmation.",
-  "Nie znaleziono duplikatów. Duplikat to zdjęcie lub film o tej samej zawartości w innym miejscu wybranego katalogu lub jego podkatalogów.": "No duplicates found. A duplicate is a photo or video with the same content elsewhere in the selected folder or its subfolders."
+  "Nie znaleziono duplikatów. Duplikat to zdjęcie lub film o tej samej zawartości w innym miejscu wybranego katalogu lub jego podkatalogów.": "No duplicates found. A duplicate is a photo or video with the same content elsewhere in the selected folder or its subfolders.",
+  "Nazwa nie ma znaczenia: znajdę też kopie takie jak „IMG_1 (1).jpg”.\nPliki tylko podobne nie są duplikatami. Nic nie trafi do kosza bez pytania.": "Names do not matter: copies such as “IMG_1 (1).jpg” are found too.\nFiles that only look alike are not duplicates. Nothing goes to the Trash without asking.",
+  "Z&mień": "Ch&ange",
+  "Wybierz katalog do przeszukania": "Choose the folder to search",
+  "&Szukaj ponownie": "&Search again",
+  "Zaznacz &zbędne": "Choose &spare",
+  "&Odznacz": "&Clear",
+  "Usuwa wszystkie zaznaczenia": "Clears every choice"
 }

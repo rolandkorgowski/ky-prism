@@ -3,7 +3,7 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
-## Po 0.20.0 — duplikaty od nowa
+## 0.21.0 — duplikaty od nowa
 
 - Zgłoszenie: wyszukiwanie duplikatów źle działa i błędnie pokazuje,
   wybieranie jest słabe, brakuje dobrej animacji.
@@ -25,10 +25,13 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   zawsze zostaje.
 - Nowe okno (`src/gtk/duplicates.cpp`): miniatura i liczba kopii każdej grupy,
   pod nią miejsca kopii. Kliknięcie w wiersz, spacja lub Enter zaznacza,
-  „Zaznacz zbędne kopie” (Ctrl+A) zostawia w każdej grupie najpewniejszy
+  „Zaznacz zbędne” (Ctrl+A) zostawia w każdej grupie najpewniejszy
   oryginał (nazwa bez „(1)” i „kopia”, potem najstarszy), a przycisk katalogu
   zaznacza wszystkie kopie z jednego katalogu. Jedno potwierdzenie na całość,
   domyślnie Anuluj.
+- Góra okna: jedno pole z katalogiem (kliknięcie go zmienia) i obok „Szukaj”.
+  Zaznaczanie jest w pasku nad listą. Wyróżniony jest zawsze jeden przycisk:
+  najpierw „Szukaj”, a po zaznaczeniu kopii „Do kosza”.
 - Animacje: praca wyszukiwania, płynny pasek postępu, wjazd wyników, zwijanie
   przeniesionych wierszy i odmowa zaznaczenia ostatniej kopii. Szanują
   systemowe wyłączenie animacji, a w spoczynku nic nie odświeża okna.

@@ -151,6 +151,29 @@ bool pressIn(GtkWidget *area, const QString &caption) {
   pump(150);
   return button;
 }
+// A key as the widget's own key controller gets it from the keyboard.
+bool typeKey(GtkWidget *widget, guint key, GdkModifierType modifiers = {}) {
+  GListModel *all = gtk_widget_observe_controllers(widget);
+  gboolean handled = FALSE;
+  for (guint i = 0; i < g_list_model_get_n_items(all) && !handled; ++i) {
+    auto *controller = g_list_model_get_item(all, i);
+    if (GTK_IS_EVENT_CONTROLLER_KEY(controller))
+      g_signal_emit_by_name(controller, "key-pressed", key, 0u, modifiers,
+                            &handled);
+    g_object_unref(controller);
+  }
+  g_object_unref(all);
+  pump(60);
+  return handled;
+}
+// The innermost widgets with the style class, in the order on screen.
+void withClass(GtkWidget *root, const char *name, QList<GtkWidget *> &found) {
+  if (gtk_widget_has_css_class(root, name) && gtk_widget_get_mapped(root))
+    found.append(root);
+  for (auto *child = gtk_widget_get_first_child(root); child;
+       child = gtk_widget_get_next_sibling(child))
+    withClass(child, name, found);
+}
 // Clicks the dialog button whose caption is `caption`.
 bool press(GtkWindow *dialog, const QString &caption) {
   return pressIn(dialog ? GTK_WIDGET(dialog) : nullptr, caption);
@@ -1990,9 +2013,61 @@ void scenario(const QString &photos, const QString &config,
           "every spare copy chosen, one stays in each group");
     pump(250);
     shot(content(dialogOf(gtkWindow)), "15c-duplicates-chosen");
+    auto *own = dialogOf(gtkWindow);
+    // The same by hand: whole lines to click, the folder button of a line, and
+    // the keyboard.
+    auto *list = findType(content(own), GTK_TYPE_LIST_VIEW);
+    auto *model = GTK_SINGLE_SELECTION(gtk_list_view_get_model(GTK_LIST_VIEW(list)));
+    check(press(own, "Odznacz") && duplicates.marked().isEmpty(), "clear button");
+    QList<GtkWidget *> lines;
+    withClass(list, "prism-dup-file", lines);
+    QHash<QString, GtkWidget *> lineOf;
+    for (auto *line : lines)
+      if (const char *tip = gtk_widget_get_tooltip_text(line))
+        lineOf.insert(QString::fromUtf8(tip), line);
+    check(lineOf.size() == 5, "a line for each copy");
+    auto *line = lineOf.value(place + "/b/two.png");
+    const auto clickAt = [&](GtkWidget *target) {
+      graphene_point_t in, out;
+      graphene_point_init(&in, float(gtk_widget_get_width(target)) / 2,
+                          float(gtk_widget_get_height(target)) / 2);
+      check(gtk_widget_compute_point(target, line, &in, &out), "point in the line");
+      g_signal_emit_by_name(controllerOf(line, GTK_TYPE_GESTURE_CLICK), "released",
+                            1, double(out.x), double(out.y));
+      pump(60);
+    };
+    clickAt(line);
+    check(duplicates.marked() == QStringList{place + "/b/two.png"},
+          "a click on a line chooses its copy");
+    clickAt(line);
+    check(duplicates.marked().isEmpty(), "a second click clears it");
+    auto *folderButton = findType(line, GTK_TYPE_BUTTON);
+    clickAt(folderButton);
+    check(duplicates.marked().isEmpty(),
+          "a click on the folder button is not a click on the line");
+    g_signal_emit_by_name(folderButton, "clicked");
+    check(duplicates.marked().size() == 3 &&
+              !duplicates.marked().contains(place + "/a/one.png"),
+          "the folder button chooses every copy of its folder");
+    check(press(own, "Odznacz"), "clear button again");
+    gtk_single_selection_set_selected(model, 1);
+    check(typeKey(list, GDK_KEY_space) && duplicates.marked().size() == 1 &&
+              typeKey(list, GDK_KEY_Return) && duplicates.marked().isEmpty(),
+          "Space and Enter on a line");
+    gtk_single_selection_set_selected(model, 0);
+    check(typeKey(list, GDK_KEY_space) && duplicates.marked().size() == 2,
+          "Space on a heading chooses the spare copies of its group");
+    check(typeKey(list, GDK_KEY_a, GDK_CONTROL_MASK) &&
+              duplicates.marked() == spare,
+          "Ctrl+A chooses all spare copies");
+    check(!typeKey(list, GDK_KEY_Down), "other keys belong to the list");
+    check(typeKey(list, GDK_KEY_Delete), "Delete asks");
+    waitFor([&] { return dialogOf(own) != nullptr; }, "question by Delete");
+    closeDialog(dialogOf(own));
+    waitFor([&] { return !dialogOf(own); }, "question dismissed");
+    check(left.isEmpty() && duplicates.marked() == spare, "nothing moved by Delete");
     duplicates.toggleForTest(place + "/b/one (1).png");
     // Anuluj is the default answer and moves nothing.
-    auto *own = dialogOf(gtkWindow);
     duplicates.askForTest();
     waitFor([&] { return dialogOf(own) != nullptr; }, "trash question");
     check(press(dialogOf(own), "Anuluj"), "cancel button");
@@ -2014,6 +2089,54 @@ void scenario(const QString &photos, const QString &config,
                              "/a/two.png", "/b/two.png", "/a/alone.png"})
       remaining += QFileInfo::exists(place + name);
     check(remaining == 4, "only the chosen copies left their folders");
+    closeDialog(own);
+    waitFor([&] { return !dialogOf(gtkWindow); }, "duplicates window hidden");
+  }
+  // From the main window: a photo that went to the trash leaves the view.
+  {
+    const QString place = work + "/duplikaty-okno", before = window.currentPhoto();
+    QDir().mkpath(place);
+    solid(place + "/a.png", 64, 48, {120, 90, 30});
+    solid(place + "/c.png", 64, 48, {30, 90, 120});
+    check(QFile::copy(place + "/a.png", place + "/a (1).png"), "window fixture");
+    window.browse(place);
+    waitFor([&] { return !library->scanning() && library->count() == 3; },
+            "duplicates folder listed");
+    window.open(place + "/a (1).png");
+    waitFor([&] { return window.currentPhoto() == place + "/a (1).png"; },
+            "the spare copy is shown");
+    pump(300);
+    window.trigger("duplicates");
+    waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "duplicates window");
+    auto *own = dialogOf(gtkWindow);
+    check(press(own, "Szukaj"), "search button");
+    waitFor([&] { return textOf(content(own)).contains("1 grupa"); },
+            "the copy is found");
+    check(typeKey(findType(content(own), GTK_TYPE_LIST_VIEW), GDK_KEY_a,
+                  GDK_CONTROL_MASK) &&
+              typeKey(findType(content(own), GTK_TYPE_LIST_VIEW), GDK_KEY_Delete),
+          "choose and ask by the keyboard");
+    waitFor([&] { return dialogOf(own) != nullptr; }, "trash question");
+    check(press(dialogOf(own), "Przenieś 1 plik do kosza"), "move button");
+    waitFor([&] { return !QFileInfo::exists(place + "/a (1).png"); }, "moved");
+    waitFor([&] {
+      return window.currentPhoto() != place + "/a (1).png" &&
+             !library->scanning() && library->count() == 2;
+    }, "the moved photo left the view and the library");
+    waitFor([&] { return textOf(content(own)).contains("Porządek zrobiony"); },
+            "no groups left");
+    shot(content(own), "15d-duplicates-tidy");
+    closeDialog(own);
+    waitFor([&] { return !dialogOf(gtkWindow); }, "duplicates window closed");
+    // The next checks start from the folder and the photo of before.
+    window.browse(photos);
+    waitFor([&] { return !library->scanning() && library->names().contains("Wakacje"); },
+            "back in the photo folder");
+    if (QFileInfo::exists(before)) {
+      window.open(before);
+      waitFor([&] { return window.currentPhoto() == before; }, "photo of before");
+    }
+    pump(300);
   }
   pump(100);
 
