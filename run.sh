@@ -84,6 +84,14 @@ configure_and_build() {
     if [ -f "$root/build/CMakeCache.txt" ] && ! grep -Fqx "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$root/build/CMakeCache.txt"; then
         fresh=--fresh
     fi
+    # Inny kompilator (CXX=g++-13) albo nowa wersja po aktualizacji systemu:
+    # CMake pamięta poprzedni, więc katalog build zaczyna od nowa.
+    # shellcheck disable=SC2086
+    compiler=$(${CXX:-c++} --version 2>/dev/null | head -n 1)
+    if [ -f "$root/build/CMakeCache.txt" ] \
+        && [ "$compiler" != "$(cat "$root/build/kompilator.txt" 2>/dev/null)" ]; then
+        fresh=--fresh
+    fi
     # Ostrzeżenia kompilatora są błędami tylko przy pracy nad programem
     # (build, test). Instalacja nigdy nie staje na ostrzeżeniu nowszego
     # kompilatora (np. GCC 16 na Arch/Omarchy). PRISM_WERROR=0 wyłącza to
@@ -94,6 +102,14 @@ configure_and_build() {
     cmake $fresh -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release \
         -DPRISM_WITH_NVJPEG="${PRISM_WITH_NVJPEG:-AUTO}" -DPRISM_REQUIRE_NVJPEG_RUNTIME="$runtime_check" \
         -DPRISM_WERROR="$werror"
+    echo "$compiler" > "$root/build/kompilator.txt"
+    if cmake --build "$root/build" -j "$(jobs)"; then return 0; fi
+    # Moduł karty NVIDIA jest dodatkiem: gdy jej kompilator nie zgadza się
+    # z systemowym, program instaluje się bez niego.
+    if [ "$1" != install ] || [ "${PRISM_WITH_NVJPEG:-AUTO}" != AUTO ] \
+        || ! grep -q '"enabled":true' "$root/build/nvjpeg-build.json" 2>/dev/null; then return 1; fi
+    say "Kompilacja nie udała się. Próbuję jeszcze raz bez dekodera NVIDIA."
+    cmake -S "$root" -B "$root/build" -DPRISM_WITH_NVJPEG=OFF
     cmake --build "$root/build" -j "$(jobs)"
 }
 

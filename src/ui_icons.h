@@ -149,7 +149,7 @@ inline void drawPrismIcon(QPainter &p, const QString &name, const QRectF &rect,
     p.setPen(QPen(ink, 1.55, Qt::SolidLine, Qt::RoundCap));
     p.drawLine(6, 9, 13, 9);
     if (name == "zoomIn")
-      p.drawLine(9.5, 5.5, 9.5, 12.5);
+      p.drawLine(QPointF(9.5, 5.5), QPointF(9.5, 12.5));
   } else if (name == "fit" || name == "fullscreen") {
     p.drawPolyline(QPolygonF({{3, 9}, {3, 3}, {9, 3}}));
     p.drawPolyline(QPolygonF({{15, 3}, {21, 3}, {21, 9}}));

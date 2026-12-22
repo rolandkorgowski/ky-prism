@@ -4,6 +4,13 @@ include(GNUInstallDirs)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# C++20 as this program uses it: GCC 11, Clang 16. An older one would end in
+# pages of errors.
+if((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 11)
+   OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16))
+ message(FATAL_ERROR "ky-prism wymaga GCC 11 lub Clang 16 albo nowszego (jest ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}). "
+  "Zainstaluj nowszy, np. g++-13, i uruchom: CXX=g++-13 ./run.sh install")
+endif()
 set(CMAKE_AUTOMOC ON)
 # GTK 4 window; the decoder/cache/file engine uses only non-visual Qt modules.
 # Qt Widgets is needed solely by the optional legacy front end and its tests.
@@ -62,6 +69,22 @@ if(NOT PRISM_WITH_NVJPEG STREQUAL OFF)
   if(CUDAToolkit_FOUND AND TARGET CUDA::nvjpeg)
     include(CheckLanguage)
     check_language(CUDA)
+    # nvcc refuses a GCC newer than it knows (CUDA 12.4: 13, CUDA 13.3: 15). An
+    # older GCC installed next to it compiles the one file for the card.
+    if(NOT CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDAHOSTCXX})
+      foreach(version IN ITEMS 15 14 13 12 11)
+        find_program(PRISM_CUDA_HOST_${version} NAMES g++-${version})
+        mark_as_advanced(PRISM_CUDA_HOST_${version})
+        if(PRISM_CUDA_HOST_${version} AND NOT CMAKE_CUDA_COMPILER)
+          foreach(old CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER)
+           unset(${old})
+           unset(${old} CACHE)
+          endforeach()
+          set(ENV{CUDAHOSTCXX} "${PRISM_CUDA_HOST_${version}}")
+          check_language(CUDA)
+        endif()
+      endforeach()
+    endif()
   endif()
 endif()
 if(NOT PRISM_WITH_NVJPEG STREQUAL OFF AND CUDAToolkit_FOUND AND TARGET CUDA::nvjpeg AND CMAKE_CUDA_COMPILER)

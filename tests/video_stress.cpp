@@ -10,6 +10,7 @@
 // PRISM_VIDEO_STRESS=full runs the large version (several minutes).
 // PRISM_STRESS_SLOW=<n> stretches the timing limits (sanitizer builds: 4).
 // Without ffmpeg/ffprobe the test is skipped (77).
+#include "allocator.h"
 #include "media_types.h"
 #include "thumbnail_cache.h"
 #include "thumbnail_disk.h"
@@ -1164,6 +1165,7 @@ QList<Sample> structural(const QByteArray &clip, const QString &ext, Rng &rng) {
 } // namespace
 
 int main(int argc, char **argv) {
+  tuneAllocator(); // memory and libvips as the program sets them
   // Isolated before any cache or thread exists: the disk records go to the
   // temporary directory (the pruning deletes records there) and JPEG
   // thumbnails use the CPU, so CUDA stays out of the numbers.
@@ -1177,6 +1179,8 @@ int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (VIPS_INIT(argv[0]))
     return 2;
+  // Otherwise libvips keeps the photos it read last open.
+  vips_cache_set_max(0);
   const QString ffmpeg = VideoSource::ffmpeg(), ffprobe = VideoSource::ffprobe();
   if (ffmpeg.isEmpty() || ffprobe.isEmpty()) {
     std::puts("SKIP: brak ffmpeg/ffprobe");

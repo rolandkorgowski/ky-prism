@@ -7,7 +7,8 @@ exactly as it is: colour-managed, pixel-exact at 1:1, never filtered.
 
 ## Installation
 
-You need a desktop system with **GTK ≥ 4.12** and **Qt ≥ 6.4**. That covers
+You need a desktop system with **GTK ≥ 4.12**, **Qt ≥ 6.4** and GCC ≥ 11 or
+Clang ≥ 16. That covers
 Ubuntu 24.04 or newer, Debian 13, Fedora 40 or newer, RHEL 10 (also
 AlmaLinux, Rocky Linux and CentOS Stream 10), Arch Linux and its derivatives
 (Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15 and OpenBSD 7.6+ (also 8.0).

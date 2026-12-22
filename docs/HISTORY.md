@@ -263,6 +263,28 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Katalog pliku jest sprawdzany przed czytaniem: każdy pasek musi leżeć
   w pliku. Plik skrócony w trakcie czytania daje zwykły błąd.
 
+### Stare i nowe kompilatory
+
+- Cały program i testy kompilują się bez błędów i ostrzeżeń w GCC 12, 13, 15
+  i 16. Clang 18 i 21 kompilują wszystkie pliki bez błędów (na komputerze
+  testowym bez konsolidacji: LibRaw z Ubuntu wymaga tam `libomp-dev`). GCC 11
+  i 14 nie sprawdzano. Program z GCC 12 przeszedł 39 testów bez okna (dwa
+  testy karty pominięte, bo ta kompilacja była bez dekodera NVIDII).
+- Clang wskazał kreskę ikony „powiększ” zaokrąglaną do pełnych pikseli.
+- Za stary kompilator (poniżej GCC 11 i Clang 16) kończy konfigurację jednym
+  zdaniem z podpowiedzią zamiast stron błędów. GCC 11 dostaje
+  `_FORTIFY_SOURCE=2`, bo poziom 3 zna dopiero GCC 12.
+- Kompilator NVIDII odrzuca nowsze GCC (CUDA 12.4: od 14, CUDA 13.3: od 16),
+  a Arch/Omarchy bywa szybszy. Program instalował się wtedy bez dekodera
+  NVIDII; teraz szuka obok starszego `g++-15` … `g++-11` tylko dla tego modułu.
+  Gdy moduł mimo to się nie skompiluje, `./run.sh install` ponawia bez niego.
+- Po zmianie kompilatora (aktualizacja systemu albo `CXX=…`) `run.sh` zaczyna
+  katalog `build` od nowa; CMake pamiętał poprzedni.
+- Test `video_stress` ustawia pamięć i libvips tak jak program. Bez tego
+  libvips trzymał otwarte ostatnio czytane zdjęcia i test zgłaszał to jako
+  wyciek. Z ustawieniami programu: 5 otwartych plików w każdym cyklu, a RAM
+  50–52 MiB przez 16 cykli.
+
 ### Sprawdzenie stabilności tych zmian
 
 - AddressSanitizer, LeakSanitizer i UBSan bez wyjątków: `formats`, `stall`,

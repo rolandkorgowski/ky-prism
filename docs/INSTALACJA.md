@@ -10,7 +10,12 @@ z jednym wyjątkiem na wyraźną zgodę: na RHEL 10 i pochodnych opcja
 Obsługiwane systemy: Ubuntu 24.04 i 26.04, Debian 13, Fedora 40+, RHEL 10
 (także AlmaLinux, Rocky Linux i CentOS Stream 10), Arch Linux i pochodne
 (Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15, OpenBSD 7.6+ (także 8.0).
-Wymagane: GTK ≥ 4.12, Qt ≥ 6.4, libvips, LibRaw, OpenGL lub OpenGL ES.
+Wymagane: GTK ≥ 4.12, Qt ≥ 6.4, libvips, LibRaw, OpenGL lub OpenGL ES oraz
+GCC 11 albo Clang 16 lub nowszy. Ostrzeżenia nowszych kompilatorów nigdy nie
+zatrzymują instalacji. Innym kompilatorem niż systemowy:
+`CXX=g++-13 ./run.sh install`. Gdy kompilator NVIDII nie przyjmuje systemowego
+GCC (za nowe), instalator sam szuka starszego (`g++-15` … `g++-11`), a bez
+niego instaluje program bez dekodera NVIDII.
 
 ## 1. Przygotowanie systemu (raz)
 
