@@ -113,6 +113,21 @@ int main(int argc, char **argv) {
   check(SystemMemory::parse(text(64 * gib, 4 * gib)).recovered(), "64 GiB: 4 left");
   check(!SystemMemory::parse(text(4 * gib, gib)).low(), "4 GiB: 1 left");
   check(SystemMemory::parse(text(4 * gib, gib / 3)).low(), "4 GiB: 0.33 left");
+  // How many thumbnails stay in memory: more only with plenty of it.
+  const auto fits = [&](qint64 total, qint64 left, qint64 held) {
+    return SystemMemory::parse(text(total, left)).cacheKiB(held, gib / 4);
+  };
+  check(fits(8 * gib, 7 * gib, 0) == gib / 4, "8 GiB: the usual cache");
+  check(fits(15 * gib, 12 * gib, 0) == 15 * gib / 4, "16 GB: a quarter of it");
+  check(fits(62 * gib, 54 * gib, 0) == 62 * gib / 4, "64 GB: a quarter of it");
+  check(fits(256 * gib, 200 * gib, 0) == 16 * gib, "256 GB: 16 GiB at most");
+  check(fits(60 * gib, 13 * gib, 2 * gib) == 3 * gib,
+        "only what is free above a fifth is used");
+  check(fits(60 * gib, 11 * gib, 4 * gib) == 3 * gib,
+        "below a fifth: as much is given back as is missing");
+  check(fits(60 * gib, 2 * gib, 4 * gib) == gib / 4, "never below the usual cache");
+  check(SystemMemory::parse("nonsense").cacheKiB(gib, gib / 4) == gib / 4,
+        "unknown memory: the usual cache");
   check(!SystemMemory::parse("nonsense").low() &&
             SystemMemory::parse("nonsense").recovered(),
         "unknown is never low");

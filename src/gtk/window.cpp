@@ -1010,6 +1010,7 @@ struct PrismWindow::Impl : QObject {
       memoryLow = false;
       thumbnails->setMemoryLow(false);
     }
+    thumbnails->fitMemory(memory);
   }
   void releaseMemory() {
     memoryLow = true;

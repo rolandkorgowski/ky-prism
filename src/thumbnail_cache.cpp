@@ -1,5 +1,6 @@
 // Toolkit-independent thumbnail decoder and cache (QtCore/QtGui only).
 #include "thumbnail_cache.h"
+#include "system_memory.h"
 #include "local_path.h"
 #include "nvjpeg_backend.h"
 #include "pixel_simd.h"
@@ -331,9 +332,10 @@ ThumbnailCache::ThumbnailCache(QObject *parent)
   const int configured =
       qEnvironmentVariableIntValue("PRISM_THUMB_RAM_MIB", &overridden);
   budgetKiB = overridden
-                  ? std::clamp(configured, 128, 1024) * 1024
+                  ? std::clamp(configured, 128, 16384) * 1024
                   : int(std::clamp<quint64>(memory / 32 / 1024, 128 * 1024,
                                             1024 * 1024));
+  fixedBudget = overridden;
   cache.setMaxCost(budgetKiB);
   workers = photoWorkers = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
   pool.setMaxThreadCount(workers);
@@ -374,10 +376,28 @@ void ThumbnailCache::clearRequests(bool cancelRunning, bool keepVideos) {
   }
 }
 void ThumbnailCache::discardRequests() { clearRequests(false); }
+// Freeing gigabytes takes a while (about 50 ms each), so the pixels that no
+// longer fit are freed on another thread.
+void ThumbnailCache::limitCache(qint64 maxKiB) {
+  std::vector<QImage> pixels;
+  dropping = &pixels;
+  cache.setMaxCost(maxKiB);
+  dropping = nullptr;
+  if (!pixels.empty())
+    QThreadPool::globalInstance()->start([pixels = std::move(pixels)]() mutable {
+      pixels.clear();
+      SystemMemory::giveBack();
+    });
+}
 void ThumbnailCache::setMemoryLow(bool low) {
-  cache.setMaxCost(low ? budgetKiB / 4 : budgetKiB);
+  memoryLow = low;
+  limitCache(low ? budgetKiB / 4 : budgetKiB);
   workers = low ? 1 : photoWorkers;
   pump();
+}
+void ThumbnailCache::fitMemory(const SystemMemory &memory) {
+  if (!fixedBudget && !memoryLow)
+    limitCache(memory.cacheKiB(cache.totalCost(), budgetKiB));
 }
 void ThumbnailCache::setActive(bool value) {
   if (active == value)
@@ -510,7 +530,7 @@ void ThumbnailCache::start(const Job &job) {
           cache.insert(
               key,
               new Entry{result.image, job.video || !result.needsFull,
-                        result.durationMs},
+                        result.durationMs, &dropping},
               int((result.image.sizeInBytes() + key.size() * 2 + 512) / 1024 +
                   1));
           if (result.diskHit)

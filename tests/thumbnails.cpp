@@ -3,6 +3,7 @@
 #include "exif_fixture.h"
 #include "media_types.h"
 #include "prefetch.h"
+#include "system_memory.h"
 #include "thumbnail_cache.h"
 #include "video_source.h"
 #include <QApplication>
@@ -307,6 +308,26 @@ int main(int argc, char **argv) {
               "low memory: shown thumbnails do not reload");
         crowded.setMemoryLow(false);
         check(crowded.workerCount() == normal, "memory is back: all workers");
+        // The cache follows the computer's free memory, unless its size is set.
+        const auto computer = [](qint64 total, qint64 left) {
+          return SystemMemory{total * 1024 * 1024, left * 1024 * 1024};
+        };
+        crowded.fitMemory(computer(64, 50));
+        check(crowded.limitKiB() == 128 * 1024, "a cache size that was set stays");
+        ThumbnailCache roomy;
+        const int usual = roomy.limitKiB();
+        roomy.fitMemory(computer(64, 50));
+        check(roomy.limitKiB() == 16 * 1024 * 1024, "64 GB, mostly free: 16 GiB");
+        roomy.fitMemory(computer(64, 12));
+        check(roomy.limitKiB() == usual, "less than a fifth free: the usual cache");
+        roomy.fitMemory(computer(8, 7));
+        check(roomy.limitKiB() == usual, "8 GB: the usual cache");
+        roomy.setMemoryLow(true);
+        roomy.fitMemory(computer(64, 50));
+        check(roomy.limitKiB() == usual / 4, "low memory goes first");
+        roomy.setMemoryLow(false);
+        roomy.fitMemory(computer(64, 50));
+        check(roomy.limitKiB() == 16 * 1024 * 1024, "and the room comes back");
         crowded.setActive(false);
         for (int i = 0; i < 200 && !crowded.idle(); ++i)
           QThread::msleep(5);

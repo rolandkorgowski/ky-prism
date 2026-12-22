@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <atomic>
 #include <memory>
+#include <vector>
+struct SystemMemory;
 struct ThumbResult {
   QString key;
   QImage image;
@@ -34,7 +36,14 @@ class ThumbnailCache final : public QObject {
     QImage image;
     bool complete = false;
     qint64 durationMs = -1;
+    // Where the pixels go when the entry is dropped: see limitCache().
+    std::vector<QImage> *const *dropped = nullptr;
+    ~Entry() {
+      if (dropped && *dropped)
+        (*dropped)->push_back(std::move(image));
+    }
   };
+  std::vector<QImage> *dropping = nullptr;
   // Videos have their own queue and worker: a slow or hanging ffmpeg child
   // never holds up photo thumbnails.
   QThreadPool pool, videoPool;
@@ -47,13 +56,15 @@ class ThumbnailCache final : public QObject {
   QTimer pumpDelay, changeDelay;
   QString diskDirectory;
   int workers = 1, photoWorkers = 1, videoWorkers = 1, runningVideos = 0;
-  int budgetKiB = 0;
+  int budgetKiB = 0; // the usual cache; fitMemory() may allow more
+  bool fixedBudget = false, memoryLow = false;
   quint64 starts = 0, hits = 0, sourceReads = 0, previews = 0;
   quint64 generation = 0;
   bool active = false, paused = false;
   void pump();
   void start(const Job &);
   void notify();
+  void limitCache(qint64 maxKiB);
   // keepVideos: running video jobs finish (they end at their own time limit).
   void clearRequests(bool cancelRunning, bool keepVideos = false);
 
@@ -74,11 +85,16 @@ public:
   // the usual cache stays, and photos are decoded one at a time (four 48 Mpx
   // photos at once take gigabytes).
   void setMemoryLow(bool);
+  // Keeps thumbnails in memory while the computer has plenty of it, and lets
+  // the oldest go again (to the disk cache) when less than a fifth is left.
+  // To be called regularly.
+  void fitMemory(const SystemMemory &);
   // No worker is running any more; destroying the cache then never waits.
   bool idle() const {
     return !pool.activeThreadCount() && !videoPool.activeThreadCount();
   }
-  int cachedKiB() const { return cache.totalCost(); }
+  int cachedKiB() const { return int(cache.totalCost()); }
+  int limitKiB() const { return int(cache.maxCost()); }
   int pendingCount() const {
     return queue.size() + videoQueue.size() + running.size();
   }

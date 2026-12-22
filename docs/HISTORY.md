@@ -111,6 +111,22 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Duże zdjęcia bez GPU: procesor pracuje o 15–35 % krócej (12 Mpx: 49 ms
   zamiast 74 ms na miniaturę).
 
+### Miniatury zostają w pamięci RAM, gdy jest jej dużo
+
+- Komputer z 16 GB RAM lub więcej trzyma miniatury w pamięci, dopóki wolna
+  jest ponad jedna piąta RAM. Limit to ćwierć RAM, najwyżej 16 GiB (dotąd
+  1/32 RAM, najwyżej 1 GiB). Przy 64 GB to około 20 000 miniatur.
+- Gdy wolnej pamięci jest mniej niż jedna piąta, najdawniej używane miniatury
+  oddają dokładnie tyle, ile brakuje, i są potem czytane z dysku. Program
+  sprawdza to co 2 s. Poniżej jednej dziesiątej działa dotychczasowe,
+  mocniejsze zwalnianie pamięci. Miniatura trafia na dysk zawsze, więc
+  następne uruchomienie jest tak samo szybkie.
+- Strona 80 miniatur: z RAM 0,15 ms (od razu, bez pustych pól), z dysku 33 ms.
+- Zwalnianie idzie w osobnym wątku: przy 0,8 GiB okno czeka 0,5 ms, a pamięć
+  wraca do systemu (sprawdzone na RSS procesu, 6 000 miniatur, 4 GiB).
+- Na systemach bez `/proc/meminfo` (FreeBSD, OpenBSD) i poniżej 16 GB zostaje
+  dotychczasowy limit. `PRISM_THUMB_RAM_MIB` (128–16384) ustawia stały.
+
 ## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał
@@ -1544,8 +1560,8 @@ przy dekodowaniu, zachowując orientację i konwersję ICC do sRGB. Oryginały i
 renderowanie głównego zdjęcia pozostają niezmienione.
 
 Cache RAM przydziela się na żądanie: domyślny budżet to 1/32 RAM, ograniczony
-do 128–1024 MiB. `PRISM_THUMB_RAM_MIB=256 ky-prism` ustawia inny budżet w tych
-granicach. Osobny cache dyskowy (po 0.19.2 JPEG, wcześniej bezstratny) jest w
+do 128–1024 MiB (po 0.19.2 więcej, gdy pamięć jest wolna).
+`PRISM_THUMB_RAM_MIB=256 ky-prism` ustawia stały budżet. Osobny cache dyskowy (po 0.19.2 JPEG, wcześniej bezstratny) jest w
 `~/.cache/ky-prism/thumbnails-v3` (lub XDG_CACHE_HOME). Ma około 1 GiB limitu,
 który może być chwilowo przekroczony.
 Usuwane są najstarsze zapisane pliki. Cache można bezpiecznie usunąć; nie jest
