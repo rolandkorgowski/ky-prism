@@ -10,6 +10,7 @@
 #include <QMutexLocker>
 #include <QSet>
 #include <QStorageInfo>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -150,8 +151,16 @@ static void killOnCancel(VImage &image,
         GConnectFlags(0));
   }
 }
+// threads: 0 for libvips' own number (main() sets 4).
 static QImage pixels(VImage image,
-                     const std::shared_ptr<std::atomic_bool> &token = {}) {
+                     const std::shared_ptr<std::atomic_bool> &token = {},
+                     int threads = 0) {
+#ifdef VIPS_META_CONCURRENCY
+  if (threads > 0) {
+    image = image.copy(); // the setting belongs to this evaluation only
+    vips_image_set_int(image.get_image(), VIPS_META_CONCURRENCY, threads);
+  }
+#endif
   killOnCancel(image, token);
   size_t bytes = 0;
   void *data = image.write_to_memory(&bytes);
@@ -162,6 +171,21 @@ static QImage pixels(VImage image,
       [](void *buffer) { g_free(buffer); }, data);
 }
 static VImage imageFromPixels(const QImage &pixels);
+// RGB and grey pixels in 16 bit, the embedded profile kept; other pictures
+// (CMYK, Lab) as they are. Reducing them first and converting the colours of
+// the small result afterwards does not lose precision then.
+static VImage deepened(const VImage &source) {
+  if (source.format() != VIPS_FORMAT_UCHAR)
+    return source;
+  const bool grey = source.interpretation() == VIPS_INTERPRETATION_B_W;
+  if (!grey && source.interpretation() != VIPS_INTERPRETATION_sRGB)
+    return source;
+  return (source.cast(VIPS_FORMAT_USHORT) * 257.0)
+      .cast(VIPS_FORMAT_USHORT)
+      .copy(VImage::option()->set("interpretation",
+                                  grey ? VIPS_INTERPRETATION_GREY16
+                                       : VIPS_INTERPRETATION_RGB16));
+}
 // Turns a finished preview upright (EXIF orientation 2–8). The JPEG preview is
 // read sequentially, and turning it earlier would read rows out of order,
 // which libvips refuses ("out of order read"). Turning the reduced result in
@@ -481,8 +505,12 @@ Info Document::open(const QString &path, const QString &profile,
   alpha = source.has_alpha();
   // libvips stores resolution in pixels per millimetre.
   dpi = source.xres() > 0 ? source.xres() * 25.4 : 0;
+  const VImage stored = source;
   source = displayImage(source, profile, note);
   original = source;
+  // The photo someone waits for gets every core; a neighbour prepared in the
+  // background (no early preview) does not.
+  const int threads = earlyPreview ? QThread::idealThreadCount() : 0;
   levels.emplace(0, original);
   note.prepend(QString("%1\n%2 × %3 px • %4 MiB\n")
                    .arg(fi.fileName())
@@ -588,11 +616,16 @@ Info Document::open(const QString &path, const QString &profile,
                std::ldexp(1.0, level + 1) >=
            previewEdge)
       ++level;
-    preview = level ? original.resize(
-                          std::ldexp(1.0, -level),
-                          VImage::option()->set("kernel", VIPS_KERNEL_LANCZOS3))
+    // Reduced first, then converted, as a JPEG is: the colours of 100 Mpx took
+    // longer than everything else together.
+    QString ignored;
+    preview = level ? displayImage(deepened(stored).resize(
+                                       std::ldexp(1.0, -level),
+                                       VImage::option()->set(
+                                           "kernel", VIPS_KERNEL_LANCZOS3)),
+                                   profile, ignored)
                     : original;
-    entry.levelImage = pixels(preview, cancel);
+    entry.levelImage = pixels(preview, cancel, threads);
     entry.level = level;
     preview = imageFromPixels(entry.levelImage);
     levels[level] = preview;

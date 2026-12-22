@@ -146,6 +146,23 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   na tej karcie) oraz AVX-512 przy zamianie RGB na RGBA (14,7 µs zamiast
   16,3 µs na miniaturę, bez znaczenia).
 
+### Duże TIFF, PNG i RAW otwierają się do trzech razy szybciej
+
+- Podgląd powstawał z obrazu, którego kolory przeliczono w pełnej
+  rozdzielczości. Teraz obraz jest najpierw zmniejszany (w 16 bitach), a
+  kolory są przeliczane na wyniku, jak od dawna w JPEG. Oglądane zdjęcie
+  dostaje też wszystkie rdzenie; sąsiad przygotowywany w tle nie.
+- TIFF 16-bit 117 Mpx, 667 MiB (próbka Hasselblad H6D-100c, plik w pamięci):
+  podgląd po 0,45 s zamiast 1,37 s. TIFF 8-bit 102 Mpx: 0,33 s zamiast 0,76 s,
+  PNG 102 Mpx: 1,58 s zamiast 2,00 s.
+- Zdjęcia bez profilu: podgląd identyczny co do bitu. 8-bitowe 102 Mpx
+  z wbudowanym profilem: najwyżej 0,25 w skali 0–255. Z szerokim profilem (AdobeRGB, P3)
+  średnia różnica to 0,05–0,09; większa jest tylko w bardzo nasyconych
+  punktach spoza sRGB (na próbce TIFF 0,3 % wartości ponad 2). Powiększenie
+  do pełnej ostrości liczy kolory jak dotąd.
+- Plik `.fff` z trybu multi-shot (H6D-100cMS, sześć kanałów) nadal pokazuje
+  tylko miniaturę i komunikat: LibRaw go nie obsługuje.
+
 ## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał
