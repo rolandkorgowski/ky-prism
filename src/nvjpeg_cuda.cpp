@@ -224,11 +224,12 @@ struct Context {
   // so of those only as many as the budget holds. Idle sessions make room
   // first. A photo larger than the whole budget is tried when it is alone.
   int take(size_t need) {
-    size_t total = 0;
+    size_t total = 0, idle = 0;
     int best = -1;
     bool busy = false;
     for (size_t i = 0; i < most; ++i) {
       total += held[i];
+      idle += used[i] ? 0 : held[i];
       busy |= used[i];
       if (!used[i] && (best < 0 || held[i] > held[size_t(best)]))
         best = int(i);
@@ -236,16 +237,16 @@ struct Context {
     if (best < 0)
       return -1;
     const auto index = size_t(best);
-    const auto fits = [&] {
-      return total - held[index] + std::max(held[index], need) <= budget.limit;
-    };
-    for (size_t i = 0; i < most && !fits(); ++i)
+    const size_t after = std::max(held[index], need);
+    // Wait without taking anything down when even all idle ones are too few.
+    if (busy && total - idle + after > budget.limit)
+      return -1;
+    for (size_t i = 0;
+         i < most && total - held[index] + after > budget.limit; ++i)
       if (!used[i] && i != index && held[i]) {
         total -= held[i];
         drop(i);
       }
-    if (!fits() && busy)
-      return -1;
     used[index] = true;
     held[index] = std::max(held[index], need);
     return best;
@@ -269,7 +270,7 @@ struct Lease {
   Lease(Context &c, size_t need, int (*cancel)(void *), void *arg)
       : context(c) {
     const auto patience =
-        std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(60);
     std::unique_lock lock(c.mutex);
     for (;;) {
       if (cancel && cancel(arg))
@@ -278,9 +279,11 @@ struct Lease {
         index = size_t(found);
         return;
       }
-      // A large photo is not held up by an endless stream of small ones.
+      // Then the processor takes this photo: with a small card or 100 Mpx
+      // photos both together are faster than either alone (measured with 0,
+      // 60, 200 and 3000 ms).
       if (std::chrono::steady_clock::now() > patience)
-        throw Failure(3, "nvJPEG: graphics memory busy; CPU fallback");
+        throw Failure(5, "nvJPEG: graphics memory busy");
       c.changed.wait_for(lock, std::chrono::milliseconds(10));
     }
   }

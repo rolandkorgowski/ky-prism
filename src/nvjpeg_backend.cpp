@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <chrono>
 #include <dlfcn.h>
 #include <mutex>
 #include <stdexcept>
@@ -14,7 +15,7 @@
 namespace {
 std::atomic<quint64> successes{0}, misses{0};
 struct Loader {
-  std::mutex mutex;
+  std::timed_mutex mutex;
   bool tried = false;
   void *library = nullptr, *context = nullptr;
   const PrismNvjpegApi *api = nullptr;
@@ -76,9 +77,11 @@ struct Loader {
     note = QString::fromUtf8(text);
     return context;
   }
+  // While CUDA starts (up to a second) there is nothing to give back yet, and
+  // the interface thread may be the one asking.
   quint64 trim() {
-    std::lock_guard lock(mutex);
-    return context ? api->trim(context) : 0;
+    std::unique_lock lock(mutex, std::chrono::milliseconds(20));
+    return lock.owns_lock() && context ? api->trim(context) : 0;
   }
   void error(const QString &text) {
     std::lock_guard lock(mutex);
@@ -143,16 +146,23 @@ NvjpegBackend::thumbnail(const QString &path, const vips::VImage &header,
     }
     QByteArray rgb(ow * oh * 3, Qt::Uninitialized);
     char error[1024]{};
-    const auto status = module.api->decode(
-        module.context,
-        reinterpret_cast<const unsigned char *>(encoded.constData()),
-        size_t(encoded.size()), w, h,
-        reinterpret_cast<unsigned char *>(rgb.data()), ow, oh,
-        +[](void *p) {
-          return static_cast<std::atomic_bool *>(p)->load() ? 1 : 0;
-        },
-        token.get(), error, sizeof(error));
-    checkCancelled(token);
+    int status = 0;
+    do {
+      status = module.api->decode(
+          module.context,
+          reinterpret_cast<const unsigned char *>(encoded.constData()),
+          size_t(encoded.size()), w, h,
+          reinterpret_cast<unsigned char *>(rgb.data()), ow, oh,
+          +[](void *p) {
+            return static_cast<std::atomic_bool *>(p)->load() ? 1 : 0;
+          },
+          token.get(), error, sizeof(error));
+      checkCancelled(token);
+    } while (status == 5 && mode == "nvjpeg"); // asked for the card only
+    if (status == 5) { // the card has its hands full: no error
+      ++misses;
+      return {};
+    }
     if (status)
       throw std::runtime_error(error);
     auto pixels = vips_image_new_from_memory_copy(

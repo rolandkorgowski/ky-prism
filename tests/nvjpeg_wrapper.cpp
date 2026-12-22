@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
       QElapsedTimer timer;
       timer.start();
       NvjpegBackend::diagnostic();
+      NvjpegBackend::trim();
       const auto elapsed = timer.elapsed();
       init.join();
       check(elapsed < 100,

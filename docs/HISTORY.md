@@ -113,7 +113,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 
 ### Miniatury zostają w pamięci RAM, gdy jest jej dużo
 
-- Komputer z 16 GB RAM lub więcej trzyma miniatury w pamięci, dopóki wolna
+- Komputer, który ma więcej niż 16 GB RAM, trzyma miniatury w pamięci, dopóki wolna
   jest ponad jedna piąta RAM. Limit to ćwierć RAM, najwyżej 16 GiB (dotąd
   1/32 RAM, najwyżej 1 GiB). Przy 64 GB to około 20 000 miniatur.
 - Gdy wolnej pamięci jest mniej niż jedna piąta, najdawniej używane miniatury
@@ -124,7 +124,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Strona 80 miniatur: z RAM 0,15 ms (od razu, bez pustych pól), z dysku 33 ms.
 - Zwalnianie idzie w osobnym wątku: przy 0,8 GiB okno czeka 0,5 ms, a pamięć
   wraca do systemu (sprawdzone na RSS procesu, 6 000 miniatur, 4 GiB).
-- Na systemach bez `/proc/meminfo` (FreeBSD, OpenBSD) i poniżej 16 GB zostaje
+- Na systemach bez `/proc/meminfo` (FreeBSD, OpenBSD) i do 16 GB RAM zostaje
   dotychczasowy limit. `PRISM_THUMB_RAM_MIB` (128–16384) ustawia stały.
 
 ### RTX: cztery zdjęcia naraz zamiast dwóch
@@ -135,8 +135,10 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   35. Obciążenie procesora na sztukę bez zmian. Przy wolnym dysku USB dalej
   ogranicza dysk.
 - Pamięć karty jest przydzielana według rozmiaru zdjęcia (100 Mpx 4:4:4 bierze
-  1,4 GiB, 12 Mpx 0,2 GiB). Ile zdjęć się mieści, tyle idzie naraz, reszta
-  czeka; po 3 s czekania zdjęcie robi procesor. Budżet: połowa wolnej pamięci,
+  1,4 GiB, 12 Mpx 0,2 GiB). Ile zdjęć się mieści, tyle idzie naraz. Zdjęcie,
+  które czeka dłużej niż 60 ms, robi procesor: razem są szybsi niż osobno.
+  Folder próbek Hasselblad (11 zdjęć, 40–100 Mpx): sam procesor 9 zdjęć na
+  sekundę, mała karta (budżet 1,7 GiB) około 11, RTX 4070 17. Budżet: połowa wolnej pamięci,
   najwyżej 6 GiB (na małej karcie jak dotąd: dwie trzecie, najwyżej 3 GiB).
   `PRISM_CUDA_MEMORY_MIB` zmniejsza go.
 - 15 s po ostatniej miniaturze cała ta pamięć wraca do karty (41 ms). Dotąd
@@ -146,7 +148,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   na tej karcie) oraz AVX-512 przy zamianie RGB na RGBA (14,7 µs zamiast
   16,3 µs na miniaturę, bez znaczenia).
 
-### Duże TIFF, PNG i RAW otwierają się do trzech razy szybciej
+### Duże TIFF i PNG otwierają się do trzech razy szybciej
 
 - Podgląd powstawał z obrazu, którego kolory przeliczono w pełnej
   rozdzielczości. Teraz obraz jest najpierw zmniejszany (w 16 bitach), a
@@ -160,6 +162,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   średnia różnica to 0,05–0,09; większa jest tylko w bardzo nasyconych
   punktach spoza sRGB (na próbce TIFF 0,3 % wartości ponad 2). Powiększenie
   do pełnej ostrości liczy kolory jak dotąd.
+- RAW idzie tą samą drogą, ale nie był mierzony (brak zwykłego pliku RAW).
 - Plik `.fff` z trybu multi-shot (H6D-100cMS, sześć kanałów) nadal pokazuje
   tylko miniaturę i komunikat: LibRaw go nie obsługuje.
 

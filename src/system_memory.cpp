@@ -46,8 +46,7 @@ bool SystemMemory::recovered() const {
 }
 qint64 SystemMemory::cacheKiB(qint64 held, qint64 usual) const {
   constexpr qint64 GiB = 1024 * 1024;
-  // The kernel and an integrated GPU take their part of 16 GB first.
-  if (totalKiB < 13 * GiB || availableKiB < 0)
+  if (totalKiB <= 16 * GiB || availableKiB < 0)
     return usual;
   const qint64 most = std::max(usual, std::min(totalKiB / 4, 16 * GiB));
   return std::clamp(held + availableKiB - totalKiB / 5, usual, most);

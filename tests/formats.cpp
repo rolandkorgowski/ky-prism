@@ -286,6 +286,67 @@ void untagged(const QString &dir) {
   check(!grey.isNull() && tint <= 1, "a grey photo stays grey");
 }
 
+// The preview of a large photo is reduced before its colours are converted.
+// It must look like the full-resolution picture (tiles) reduced afterwards.
+void reduced(const QString &dir) {
+  using vips::VImage;
+  const auto option = [] { return VImage::option(); };
+  auto noise = VImage::gaussnoise(70, 50, option()->set("mean", 128)
+                                              ->set("sigma", 30)
+                                              ->set("seed", 9))
+                   .resize(60);
+  const auto rgb =
+      noise.bandjoin(noise.rot180() * 0.9 + 10)
+          .bandjoin(noise.fliphor() * 0.8 + 30)
+          .cast(VIPS_FORMAT_UCHAR)
+          .copy(option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+  auto deep = rgb.colourspace(VIPS_INTERPRETATION_RGB16).copy();
+  VipsBlob *profile = nullptr;
+  if (vips_icc_present() && !vips_profile_load("p3", &profile, nullptr)) {
+    size_t length = 0;
+    const void *data = vips_blob_get(profile, &length);
+    vips_image_set_blob_copy(deep.get_image(), VIPS_META_ICC_NAME, data, length);
+    vips_area_unref(VIPS_AREA(profile));
+  }
+  vips_error_clear();
+  rgb.write_to_file((dir + "/eight.tif").toUtf8().constData());
+  deep.write_to_file((dir + "/sixteen.tif").toUtf8().constData());
+  rgb.extract_band(1)
+      .copy(option()->set("interpretation", VIPS_INTERPRETATION_B_W))
+      .write_to_file((dir + "/grey.tif").toUtf8().constData());
+  for (const QString name : {"eight", "sixteen", "grey"}) {
+    Document doc;
+    const auto info = doc.open(dir + "/" + name + ".tif", {},
+                               std::make_shared<std::atomic_bool>(false), {},
+                               1024, {800, 600});
+    const auto preview = info.preview;
+    check(preview.width() < info.size.width() / 2, name + ": reduced preview");
+    // One full-resolution tile against the same place in the preview.
+    const auto tile = doc.tile(0, 2, 2).image; // starts at 1023 (gutter)
+    const double scale = double(preview.width()) / info.size.width();
+    double sum = 0;
+    int count = 0;
+    for (int y = 64; y < 448; y += 64)
+      for (int x = 64; x < 448; x += 64) {
+        double r = 0, g = 0, b = 0;
+        const int half = int(1 / scale / 2);
+        for (int dy = -half; dy < half; ++dy)
+          for (int dx = -half; dx < half; ++dx) {
+            const auto p = tile.pixelColor(x + dx, y + dy);
+            r += p.red(), g += p.green(), b += p.blue();
+          }
+        const double n = 4.0 * half * half;
+        const auto q = preview.pixelColor(int((1023 + x) * scale),
+                                          int((1023 + y) * scale));
+        sum += std::abs(q.red() - r / n) + std::abs(q.green() - g / n) +
+               std::abs(q.blue() - b / n);
+        count += 3;
+      }
+    check(sum / count < 3, name + ": the preview has the photo's colours (" +
+                               QString::number(sum / count) + ")");
+  }
+}
+
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (VIPS_INIT(argv[0]))
@@ -322,6 +383,7 @@ int main(int argc, char **argv) {
         "unsupported format messages");
 
   untagged(dir);
+  reduced(dir);
 
   // Orientation 6 as libvips metadata and as a raw EXIF block, so the files
   // carry it also where libvips has no libexif.

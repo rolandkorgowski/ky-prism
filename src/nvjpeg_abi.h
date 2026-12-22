@@ -2,7 +2,8 @@
 #include <stddef.h>
 #include <stdint.h>
 // Private versioned C ABI. The CPU application never links CUDA libraries.
-// Status: 0 success, 1 unavailable, 2 unsupported, 3 failed, 4 cancelled.
+// Status: 0 success, 1 unavailable, 2 unsupported, 3 failed, 4 cancelled,
+// 5 no room on the card just now.
 struct PrismNvjpegApi {
   uint32_t version;
   void *(*create)(char *, size_t);

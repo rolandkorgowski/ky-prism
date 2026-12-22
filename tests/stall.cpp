@@ -118,7 +118,8 @@ int main(int argc, char **argv) {
     return SystemMemory::parse(text(total, left)).cacheKiB(held, gib / 4);
   };
   check(fits(8 * gib, 7 * gib, 0) == gib / 4, "8 GiB: the usual cache");
-  check(fits(15 * gib, 12 * gib, 0) == 15 * gib / 4, "16 GB: a quarter of it");
+  check(fits(16 * gib, 15 * gib, 0) == gib / 4, "16 GB: the usual cache");
+  check(fits(23 * gib, 18 * gib, 0) == 23 * gib / 4, "24 GB: a quarter of it");
   check(fits(62 * gib, 54 * gib, 0) == 62 * gib / 4, "64 GB: a quarter of it");
   check(fits(256 * gib, 200 * gib, 0) == 16 * gib, "256 GB: 16 GiB at most");
   check(fits(60 * gib, 13 * gib, 2 * gib) == 3 * gib,

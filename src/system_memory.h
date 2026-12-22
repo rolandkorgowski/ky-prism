@@ -13,8 +13,8 @@ struct SystemMemory {
   // Clearly above that again, so the program does not flip to and fro.
   bool recovered() const;
   // How much a cache that holds `held` now may hold: `usual`, and on a
-  // computer with 16 GB of RAM or more also whatever is free above a fifth of
-  // the RAM, up to a quarter of the RAM and 16 GiB. Below that fifth the
+  // computer with more than 16 GB of RAM also whatever is free above a fifth
+  // of the RAM, up to a quarter of the RAM and 16 GiB. Below that fifth the
   // answer is less than `held`, by what is missing, but never below `usual`.
   qint64 cacheKiB(qint64 held, qint64 usual) const;
   // Returns memory the program has freed to the system (glibc keeps it). May
