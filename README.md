@@ -213,8 +213,10 @@ contains `INSTALACJA.txt`. Full guide in Polish:
 ### Optional: NVIDIA nvJPEG
 
 On NVIDIA graphics with the CUDA Toolkit (≥ 12) installed, ky-prism also
-builds a hardware JPEG decoder. It is optional; without CUDA the CPU decoder
-is used and everything else works the same.
+builds a hardware JPEG decoder. It is optional; without CUDA all processor
+cores do the work and everything else works the same. CUDA 13 needs a GeForce
+16/20 series card or newer; CUDA 12 also serves older ones (GeForce 750, 900
+and 10 series, not tested on such a card).
 
 To see what is missing without installing anything:
 

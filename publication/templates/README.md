@@ -86,8 +86,10 @@ To explicitly require the optional adapter:
    ```
 
 The default GPU code includes Turing 7.5 (RTX 2060), native Ada 8.9 (RTX 4070)
-and forward PTX. Other compatible GPUs may JIT the PTX; older GPUs use CPU
-fallback. Vendor/toolkit support and available device memory also matter.
+and forward PTX. Built with CUDA 12 it also has PTX for Maxwell and Pascal
+(GeForce 750, 900 and 10 series; not tested on such a card), which CUDA 13 no
+longer supports. Other compatible GPUs may JIT the PTX; the rest use the CPU.
+Vendor/toolkit support and available device memory also matter.
 The installer never downloads CUDA/driver binaries or modifies global GPU
 routing. On hybrid systems PRIME settings are process-local.
 

@@ -1,5 +1,6 @@
 #include "document.h"
 #include "exif_orientation.h"
+#include "jpeg_parallel.h"
 #include "nvjpeg_backend.h"
 #include "raster_source.h"
 #include <QCryptographicHash>
@@ -291,8 +292,8 @@ void Document::clear() {
   materializedBytes = 0;
   original = VImage();
 }
-// The whole photograph is in memory (decoded by the card), as the file stores
-// it: parts of it are turned upright and converted when they are needed.
+// The whole photograph is in memory, as the file stores it: parts of it are
+// turned upright and converted when they are needed.
 void Document::replaceOriginal(VImage pixels, int orientation,
                                const QString &profile) {
   pixels = pixels.copy(); // the caller may use them for the preview as well
@@ -603,18 +604,28 @@ Info Document::open(const QString &path, const QString &profile,
     int h = std::max(1, int(std::round(original.height() / divisor)));
     if (orientation >= 5) // `original` is upright; the preview is not yet
       std::swap(w, h);
-    // The photo someone waits for: a large one is decoded whole by the NVIDIA
-    // card, which takes less time than its preview takes the processor.
+    // The photo someone waits for: a large one is decoded whole, by the NVIDIA
+    // card, else by all cores of the processor. Either takes less time than
+    // its preview alone takes one core.
     NvjpegBackend::Photo card;
-    if (earlyPreview)
+    VImage whole, reduced;
+    if (earlyPreview) {
       card = NvjpegBackend::photo(path, header,
                                   previewLevel ? QSize(w, h) : QSize(), cancel);
+      whole = card.full;
+      reduced = card.reduced;
+      if (!whole.get_image() && !cancel->load()) {
+        const auto cores = JpegParallel::photo(path, header, shrink, cancel);
+        whole = cores.full;
+        reduced = cores.reduced;
+      }
+    }
     if (cancel->load())
       fail("Anulowano");
     QString ignored;
-    if (card.full.get_image()) {
-      replaceOriginal(card.full, orientation, profile);
-      preview = previewLevel ? card.reduced : card.full;
+    if (whole.get_image()) {
+      replaceOriginal(whole, orientation, profile);
+      preview = reduced.get_image() ? reduced : whole;
       turn = orientation;
     } else {
       preview = withExifOrientation(
@@ -642,7 +653,7 @@ Info Document::open(const QString &path, const QString &profile,
       materializedBytes += quint64(entry.levelImage.sizeInBytes());
     }
     // By the time someone zooms in, CUDA will have started.
-    if (card.starting && entry.level != 0)
+    if (card.starting && !whole.get_image() && entry.level != 0)
       unread = {path, profile, header, orientation};
   } else {
     int level = 0;
@@ -703,9 +714,11 @@ Tile Document::tile(int level, int x, int y) {
         ready == levels.end() || level < ready->first) {
       const auto [path, profile, header, orientation] = *unread;
       unread.reset();
-      const auto card = NvjpegBackend::photo(path, header, {}, cancellation);
-      if (card.full.get_image())
-        replaceOriginal(card.full, orientation, profile);
+      auto whole = NvjpegBackend::photo(path, header, {}, cancellation).full;
+      if (!whole.get_image() && !cancellation->load())
+        whole = JpegParallel::photo(path, header, 1, cancellation).full;
+      if (whole.get_image())
+        replaceOriginal(whole, orientation, profile);
     }
   if (!levels.contains(level)) {
     VImage image;

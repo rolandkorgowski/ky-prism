@@ -32,8 +32,8 @@ class Document {
   quint64 materializedBytes = 0;
   std::shared_ptr<std::atomic_bool> cancellation;
   std::map<int, vips::VImage> levels;
-  // A large JPEG shown from a ready preview, for the NVIDIA card to decode
-  // when a finer part of it is needed. Paging through photos stays instant.
+  // A large JPEG shown from a ready preview, for the NVIDIA card or all cores
+  // to decode when a finer part of it is needed. Paging stays instant.
   struct Unread {
     QString path, profile;
     vips::VImage header;

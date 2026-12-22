@@ -206,6 +206,46 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   plik i anulowanie; `nvjpeg_wrapper` (moduł zastępczy) sprawdza pliki RGB,
   start bez czekania i przejęcie przez procesor.
 
+### Duży JPEG: praca na wszystkich rdzeniach, z kartą i bez niej
+
+- Wiele aparatów (sprawdzono próbki Hasselblad) dzieli JPEG znacznikami
+  restartu, zwykle po każdym rzędzie bloków. Program tnie taki plik na kawałki
+  i dekoduje je równocześnie. Kolejność: karta NVIDIA, potem wszystkie rdzenie
+  procesora, na końcu dotychczasowa droga jednym rdzeniem.
+- Karta: szukaniem bitów w JPEG zajmuje się w nvJPEG procesor, dotąd jednym
+  wątkiem. Teraz do ośmiu wątków podaje karcie kawałki. Piksele są identyczne
+  co do bitu z dotychczasowym wynikiem karty.
+- Procesor (AMD, Intel, brak CUDA, CUDA dopiero się uruchamia): libjpeg-turbo na
+  wszystkich rdzeniach. Piksele są identyczne co do bitu z libvips.
+- Od kliknięcia do podglądu i pełnej ostrości (RTX 4070, 8 rdzeni, pliki
+  w pamięci systemu):
+  - 102 Mpx, 67 MiB: 0,15 s zamiast 0,36 s; bez karty 0,18 s zamiast 0,64 s
+    i jeszcze 0,82 s po powiększeniu do 100 %,
+  - 102 Mpx, 9 MiB: 0,12 s zamiast 0,20 s; bez karty 0,11 s,
+  - 65 Mpx, 37 MiB: 0,11 s zamiast 0,22 s; bez karty 0,10 s.
+- Plik bez znaczników (np. zapisany przez wiele programów graficznych) i plik
+  progresywny idą jak dotąd: karta albo jeden rdzeń.
+- Stabilność: 309 otwarć zdjęć 65–102 Mpx i TIFF z kartą i 245 bez niej, co
+  trzecie anulowane: 0 błędów, RAM po każdej części 216 albo 48 MiB. Dwa
+  podglądy i trzy wątki miniatur naraz, 33 s: 0 błędów, RAM 219–220 MiB, karta
+  160 MiB. AddressSanitizer, UBSan i ThreadSanitizer: nic w naszym kodzie (na
+  karcie te same 48 bajtów biblioteki NVIDII na zdjęcie co wcześniej).
+- Test `many_cores`: piksele (4:4:4, 4:2:2, 4:4:0, 4:2:0, nieparzyste wymiary),
+  8000 losowo uszkodzonych małych plików, 20 uszkodzonych dużych, anulowanie,
+  mało pamięci. `nvjpeg_gpu` porównuje kawałki z całością na karcie.
+- Uszkodzony plik: brak znacznika, zła numeracja, ucięcie albo jedno
+  ostrzeżenie libjpeg i zdjęcie wraca na dotychczasową drogę, więc wygląda tak
+  samo jak wcześniej.
+- Starsze GeForce (750, seria 900 i 10): moduł zbudowany z CUDA 12 ma teraz kod
+  także dla nich; dotąd wymagał serii 16/20. Ten kod daje na RTX 4070 te same
+  piksele, ale na prawdziwej starej karcie nie był uruchamiany. CUDA 13 nie
+  obsługuje już tych kart.
+- CUDA 13.3 zmierzono obok 12.4: ten sam czas dekodowania.
+- Karty Intel i AMD nie dekodują tu JPEG. Nie ma dojrzałej wspólnej biblioteki,
+  Vega (osobna karta) nie ma dekodera JPEG, a układy AMD do Navi 1x mają limit
+  od 4096 do 8192 pikseli. Rysowanie, powiększanie i filmy idą jak dotąd przez
+  kartę.
+
 ### Sprawdzenie stabilności tych zmian
 
 - AddressSanitizer, LeakSanitizer i UBSan bez wyjątków: `formats`, `stall`,

@@ -1,9 +1,12 @@
 // NVIDIA nvJPEG is linked dynamically, never redistributed in our bundles.
 // Its vendor notices are preserved in NVIDIA-NVJPEG-NOTICE.txt.
+#include "jpeg_pieces.h"
 #include "nvjpeg_abi.h"
 #include "nvjpeg_resize.h"
+#include "together.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -14,9 +17,12 @@
 #include <memory>
 #include <mutex>
 #include <nvjpeg.h>
+#include <sched.h>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 namespace {
 constexpr size_t MiB = 1024 * 1024;
 struct Failure : std::runtime_error {
@@ -116,34 +122,12 @@ struct Buffer {
     capacity = n;
   }
 };
-struct Session {
-  cudaStream_t stream = nullptr;
-  cudaEvent_t done = nullptr, copied = nullptr;
+// nvJPEG itself with our memory budget. May be used by several decoders at once.
+struct Library {
   nvjpegHandle_t handle = nullptr;
-  nvjpegJpegDecoder_t decoder = nullptr;
-  nvjpegJpegState_t state = nullptr;
-  nvjpegJpegStream_t jpeg = nullptr;
-  nvjpegDecodeParams_t params = nullptr;
-  nvjpegBufferPinned_t pinned = nullptr;
-  nvjpegBufferDevice_t device = nullptr;
   nvjpegDevAllocatorV2_t da{};
   nvjpegPinnedAllocatorV2_t pa{};
-  Buffer rgb, temp, xw, yw, xs, ys, result, hostResult;
-  explicit Session(Budget &b)
-      : rgb(b), temp(b), xw(b), yw(b), xs(b), ys(b), result(b),
-        hostResult(b, true) {}
-  void init(Budget &budget) {
-    int least = 0, greatest = 0;
-    cu(cudaDeviceGetStreamPriorityRange(&least, &greatest),
-       "cudaDeviceGetStreamPriorityRange");
-    cu(cudaStreamCreateWithPriority(&stream, cudaStreamNonBlocking, least),
-       "cudaStreamCreate");
-    cu(cudaEventCreateWithFlags(&done,
-                                cudaEventDisableTiming | cudaEventBlockingSync),
-       "cudaEventCreate");
-    cu(cudaEventCreateWithFlags(&copied,
-                                cudaEventDisableTiming | cudaEventBlockingSync),
-       "cudaEventCreate");
+  void start(Budget &budget) {
     da = {+[](void *p, void **d, size_t n, cudaStream_t) {
             return static_cast<Budget *>(p)->alloc(d, n, false);
           },
@@ -167,26 +151,57 @@ struct Session {
 #endif
     nv(nvjpegCreateExV2(NVJPEG_BACKEND_GPU_HYBRID, &da, &pa, flags, &handle),
        "nvjpegCreateExV2");
-    nv(nvjpegDecoderCreate(handle, NVJPEG_BACKEND_GPU_HYBRID, &decoder),
+  }
+  ~Library() {
+    if (handle)
+      nvjpegDestroy(handle);
+  }
+};
+// What decodes one JPEG at a time.
+struct Decoder {
+  cudaStream_t stream = nullptr;
+  cudaEvent_t done = nullptr;
+  nvjpegHandle_t library = nullptr; // not ours
+  nvjpegJpegDecoder_t decoder = nullptr;
+  nvjpegJpegState_t state = nullptr;
+  nvjpegJpegStream_t jpeg = nullptr;
+  nvjpegDecodeParams_t params = nullptr;
+  nvjpegBufferPinned_t pinned = nullptr;
+  nvjpegBufferDevice_t device = nullptr;
+  void start(Library &with) {
+    library = with.handle;
+    int least = 0, greatest = 0;
+    cu(cudaDeviceGetStreamPriorityRange(&least, &greatest),
+       "cudaDeviceGetStreamPriorityRange");
+    cu(cudaStreamCreateWithPriority(&stream, cudaStreamNonBlocking, least),
+       "cudaStreamCreate");
+    cu(cudaEventCreateWithFlags(&done,
+                                cudaEventDisableTiming | cudaEventBlockingSync),
+       "cudaEventCreate");
+    nv(nvjpegDecoderCreate(library, NVJPEG_BACKEND_GPU_HYBRID, &decoder),
        "nvjpegDecoderCreate");
-    nv(nvjpegDecoderStateCreate(handle, decoder, &state),
+    nv(nvjpegDecoderStateCreate(library, decoder, &state),
        "nvjpegDecoderStateCreate");
-    nv(nvjpegJpegStreamCreate(handle, &jpeg), "nvjpegJpegStreamCreate");
-    nv(nvjpegDecodeParamsCreate(handle, &params), "nvjpegDecodeParamsCreate");
+    nv(nvjpegJpegStreamCreate(library, &jpeg), "nvjpegJpegStreamCreate");
+    nv(nvjpegDecodeParamsCreate(library, &params), "nvjpegDecodeParamsCreate");
     nv(nvjpegDecodeParamsSetOutputFormat(params, NVJPEG_OUTPUT_RGBI),
        "nvjpegDecodeParamsSetOutputFormat");
-    nv(nvjpegBufferPinnedCreateV2(handle, &pa, &pinned),
+    nv(nvjpegBufferPinnedCreateV2(library, &with.pa, &pinned),
        "nvjpegBufferPinnedCreateV2");
-    nv(nvjpegBufferDeviceCreateV2(handle, &da, &device),
+    nv(nvjpegBufferDeviceCreateV2(library, &with.da, &device),
        "nvjpegBufferDeviceCreateV2");
     nv(nvjpegStateAttachPinnedBuffer(state, pinned),
        "nvjpegStateAttachPinnedBuffer");
     nv(nvjpegStateAttachDeviceBuffer(state, device),
        "nvjpegStateAttachDeviceBuffer");
   }
-  ~Session() {
+  // Nothing may be freed while the card still works with it.
+  void drain() {
     if (stream)
       cudaStreamSynchronize(stream);
+  }
+  ~Decoder() {
+    drain();
     if (state)
       nvjpegJpegStateDestroy(state);
     if (pinned)
@@ -199,13 +214,29 @@ struct Session {
       nvjpegJpegStreamDestroy(jpeg);
     if (decoder)
       nvjpegDecoderDestroy(decoder);
-    if (handle)
-      nvjpegDestroy(handle);
-    for (auto event : {done, copied})
-      if (event)
-        cudaEventDestroy(event);
+    if (done)
+      cudaEventDestroy(done);
     if (stream)
       cudaStreamDestroy(stream);
+  }
+};
+struct Session : Library, Decoder {
+  cudaEvent_t copied = nullptr;
+  Buffer rgb, temp, xw, yw, xs, ys, result, hostResult;
+  explicit Session(Budget &b)
+      : rgb(b), temp(b), xw(b), yw(b), xs(b), ys(b), result(b),
+        hostResult(b, true) {}
+  void init(Budget &budget) {
+    Library::start(budget);
+    Decoder::start(*this);
+    cu(cudaEventCreateWithFlags(&copied,
+                                cudaEventDisableTiming | cudaEventBlockingSync),
+       "cudaEventCreate");
+  }
+  ~Session() {
+    drain();
+    if (copied)
+      cudaEventDestroy(copied);
   }
 };
 struct Context {
@@ -343,8 +374,9 @@ void *create(char *message, size_t cap) {
     }
     cudaDeviceProp props{};
     cu(cudaGetDeviceProperties(&props, choice), "cudaGetDeviceProperties");
-    if (props.major * 10 + props.minor < 75)
-      throw Failure(1, "nvJPEG module requires CUDA capability >=7.5");
+    // What this module was compiled for, see CMakeLists.txt.
+    if (props.major * 10 + props.minor < PRISM_CUDA_LEAST)
+      throw Failure(1, "nvJPEG: this card is too old for the module");
     cu(cudaSetDevice(choice), "cudaSetDevice");
     size_t free = 0, total = 0;
     cu(cudaMemGetInfo(&free, &total), "cudaMemGetInfo");
@@ -387,8 +419,8 @@ size_t trim(void *p) {
   return context.budget.used;
 }
 // Reads the header; refuses what the processor decodes better.
-void parse(Session &s, const Job &job) {
-  nv(nvjpegJpegStreamParse(s.handle, job.bytes, job.length, 0, 0, s.jpeg),
+void parse(Decoder &s, const Job &job) {
+  nv(nvjpegJpegStreamParse(s.library, job.bytes, job.length, 0, 0, s.jpeg),
      "nvjpegJpegStreamParse");
   unsigned w = 0, h = 0;
   nv(nvjpegJpegStreamGetFrameDimensions(s.jpeg, &w, &h),
@@ -408,21 +440,24 @@ void parse(Session &s, const Job &job) {
     throw Failure(2, "nvJPEG GPU_HYBRID: JPEG encoding not supported");
 }
 size_t pitchFor(int width) { return (size_t(width) * 3 + 127) / 128 * 128; }
-// The parsed photo into s.rgb, on the card.
-void render(Session &s, const Job &job) {
+// The parsed JPEG to `out`, on the card.
+void render(Decoder &s, const Job &job, unsigned char *out, size_t pitch) {
   job.check();
-  nv(nvjpegDecodeJpegHost(s.handle, s.decoder, s.state, s.params, s.jpeg),
+  nv(nvjpegDecodeJpegHost(s.library, s.decoder, s.state, s.params, s.jpeg),
      "nvjpegDecodeJpegHost");
   job.check();
-  nv(nvjpegDecodeJpegTransferToDevice(s.handle, s.decoder, s.state, s.jpeg,
+  nv(nvjpegDecodeJpegTransferToDevice(s.library, s.decoder, s.state, s.jpeg,
                                       s.stream),
      "nvjpegDecodeJpegTransferToDevice");
   nvjpegImage_t destination{};
-  destination.channel[0] = static_cast<unsigned char *>(s.rgb.data);
-  destination.pitch[0] = pitchFor(job.iw);
-  nv(nvjpegDecodeJpegDevice(s.handle, s.decoder, s.state, &destination,
+  destination.channel[0] = out;
+  destination.pitch[0] = pitch;
+  nv(nvjpegDecodeJpegDevice(s.library, s.decoder, s.state, &destination,
                             s.stream),
      "nvjpegDecodeJpegDevice");
+}
+void render(Session &s, const Job &job) {
+  render(s, job, static_cast<unsigned char *>(s.rgb.data), pitchFor(job.iw));
 }
 // Lanczos3 from s.rgb to `ow` × `oh` in s.result.
 struct Reduction {
@@ -503,6 +538,74 @@ void download(Session &s, const Job &job, const Buffer &source, size_t pitch,
   for (int i = std::max(0, chunks - 2); i < chunks; ++i)
     empty(i);
 }
+// A photo cut into pieces. Finding the bits of a pixel is work for the
+// processor, one thread per picture in nvJPEG: 180 of the 230 ms of a 100 Mpx
+// photo. So several threads hand their pieces to the card and fetch the pixels.
+struct Hand : Decoder {
+  Buffer rgb, host;
+  std::vector<unsigned char> jpeg;
+  explicit Hand(Budget &b) : rgb(b), host(b, true) {}
+  ~Hand() { drain(); }
+};
+// Processor cores this program may use, at most 8.
+int cores() {
+  cpu_set_t allowed;
+  if (!sched_getaffinity(0, sizeof(allowed), &allowed))
+    return std::clamp(CPU_COUNT(&allowed), 1, 8);
+  return int(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+}
+int handsFor(const JpegPieces &pieces) {
+  return int(std::min(size_t(cores()), pieces.size()));
+}
+int piecesFor(int iw, int ih) {
+  return int(std::max<int64_t>(16, int64_t(iw) * ih / 800000));
+}
+size_t memoryFor(const JpegPieces &pieces, int iw, int ih, int ow, int oh) {
+  const auto piece = size_t(iw) * size_t(pieces.tallest());
+  return (size_t(iw) + 43) * 3 * size_t(ih) +
+         std::min(bandBytes, size_t(ow) * size_t(ih) * 16) +
+         size_t(ow) * size_t(oh) * 3 +
+         size_t(handsFor(pieces)) * (piece * 15 + 4 * MiB) + 8 * MiB;
+}
+// All of it into s.rgb on the card and into `out`.
+void renderPieces(Session &s, Budget &budget, const Job &job,
+                  const JpegPieces &pieces, unsigned char *out) {
+  std::atomic<size_t> next{0};
+  const size_t row = size_t(job.iw) * 3, pitch = pitchFor(job.iw);
+  auto *const picture = static_cast<unsigned char *>(s.rgb.data);
+  together(handsFor(pieces), [&](const std::atomic_bool &stop) {
+    cu(cudaSetDevice(budget.deviceIndex), "cudaSetDevice");
+    Hand hand(budget);
+    hand.start(s);
+    for (size_t i; !stop && (i = next++) < pieces.size();) {
+      const auto &piece = pieces[i];
+      const size_t rows = size_t(piece.rows);
+      pieces.write(i, hand.jpeg);
+      const Job part{hand.jpeg.data(), hand.jpeg.size(), job.iw,
+                     piece.above + piece.rows + piece.below, job.cancel, job.arg};
+      parse(hand, part);
+      hand.host.reserve(rows * row);
+      auto *const place = picture + size_t(piece.top) * pitch;
+      if (piece.above || piece.below) {
+        // Decoded aside, so that a neighbour's rows are not written twice.
+        hand.rgb.reserve(pitch * size_t(part.ih));
+        auto *const aside = static_cast<unsigned char *>(hand.rgb.data);
+        render(hand, part, aside, pitch);
+        cu(cudaMemcpy2DAsync(place, pitch, aside + size_t(piece.above) * pitch,
+                             pitch, row, rows, cudaMemcpyDeviceToDevice,
+                             hand.stream),
+           "cudaMemcpy2DAsync");
+      } else
+        render(hand, part, place, pitch);
+      cu(cudaMemcpy2DAsync(hand.host.data, row, place, pitch, row, rows,
+                           cudaMemcpyDeviceToHost, hand.stream),
+         "cudaMemcpy2DAsync");
+      cu(cudaEventRecord(hand.done, hand.stream), "cudaEventRecord");
+      cu(cudaEventSynchronize(hand.done), "cudaEventSynchronize");
+      std::memcpy(out + size_t(piece.top) * row, hand.host.data, rows * row);
+    }
+  });
+}
 // Runs `work` with a session of its own; returns the status.
 template <typename Work>
 int withSession(void *value, const Job &job, size_t need, bool photo,
@@ -577,21 +680,44 @@ int photo(void *value, const unsigned char *bytes, size_t length, int iw, int ih
     text(error, cap, "nvJPEG: invalid input bounds");
     return 2;
   }
+  const int rw = both ? ow : 0, rh = both ? oh : 0;
+  std::unique_ptr<const JpegPieces> pieces;
+  try {
+    pieces =
+        std::make_unique<JpegPieces>(bytes, length, iw, ih, piecesFor(iw, ih));
+    // Few and large pieces take more memory than the photo in one go; what is
+    // pinned for all hands together must stay small, too.
+    if (handsFor(*pieces) < 2 ||
+        size_t(iw) * size_t(pieces->tallest()) * 3 > 32 * MiB ||
+        memoryFor(*pieces, iw, ih, rw, rh) >
+            std::max(memoryFor(iw, ih, rw, rh), 128 * MiB))
+      pieces.reset();
+  } catch (const std::exception &e) {
+    text(error, cap, e.what());
+    return 3;
+  }
   return withSession(
-      value, job, memoryFor(iw, ih, both ? ow : 0, both ? oh : 0), true, error,
-      cap, [&](Session &s) {
-        parse(s, job);
+      value, job,
+      pieces ? memoryFor(*pieces, iw, ih, rw, rh) : memoryFor(iw, ih, rw, rh),
+      true, error, cap, [&](Session &s) {
+        if (!pieces)
+          parse(s, job);
         s.rgb.reserve(pitchFor(iw) * size_t(ih));
         std::unique_ptr<Reduction> reduction;
         if (both)
           reduction = std::make_unique<Reduction>(s, job, ow, oh);
-        render(s, job);
+        if (pieces)
+          renderPieces(s, static_cast<Context *>(value)->budget, job, *pieces,
+                       out);
+        else
+          render(s, job);
         if (reduction) {
           const size_t row = size_t(ow) * 3;
           reduction->run(s);
           download(s, job, s.result, row, row, oh, reduced);
         }
-        download(s, job, s.rgb, pitchFor(iw), size_t(iw) * 3, ih, out);
+        if (!pieces)
+          download(s, job, s.rgb, pitchFor(iw), size_t(iw) * 3, ih, out);
       });
 }
 const PrismNvjpegApi api{prismNvjpegAbi, &create, &destroy,

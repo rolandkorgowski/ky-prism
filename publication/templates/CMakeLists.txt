@@ -11,6 +11,8 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Concurrent)
 find_package(Qt6 6.4 QUIET COMPONENTS Widgets OpenGLWidgets Test)
 find_package(PkgConfig REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(JPEG REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(VIPS REQUIRED IMPORTED_TARGET vips-cpp>=8.12)
 pkg_check_modules(RAW REQUIRED IMPORTED_TARGET libraw>=0.20)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.12)
@@ -23,11 +25,12 @@ endif()
 add_library(prism_engine STATIC
   src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
   src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
+  src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp
   src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp
   src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
   src/system_memory.cpp)
 target_include_directories(prism_engine PUBLIC src)
-target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB ${CMAKE_DL_LIBS})
+target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB JPEG::JPEG Threads::Threads ${CMAKE_DL_LIBS})
 add_library(prism_gtk STATIC
   src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
   src/gtk/dialogs.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
@@ -62,13 +65,21 @@ if(NOT PRISM_WITH_NVJPEG STREQUAL OFF)
   endif()
 endif()
 if(NOT PRISM_WITH_NVJPEG STREQUAL OFF AND CUDAToolkit_FOUND AND TARGET CUDA::nvjpeg AND CMAKE_CUDA_COMPILER)
+  # CUDA 12 still knows the GeForce 750, 900 and 10 series; CUDA 13 begins with
+  # the 16 and 20 series.
+  set(PRISM_CUDA_LEAST 75)
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES "75-real;89-real;75-virtual")
+    if(CUDAToolkit_VERSION VERSION_LESS 13)
+      set(PRISM_CUDA_LEAST 50)
+      list(PREPEND CMAKE_CUDA_ARCHITECTURES "50-virtual")
+    endif()
   endif()
   enable_language(CUDA)
-  add_library(prism_nvjpeg MODULE src/nvjpeg_cuda.cpp src/nvjpeg_resize.cu)
+  add_library(prism_nvjpeg MODULE src/nvjpeg_cuda.cpp src/nvjpeg_resize.cu src/jpeg_pieces.cpp)
   set_target_properties(prism_nvjpeg PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON INSTALL_RPATH_USE_LINK_PATH TRUE)
-  target_link_libraries(prism_nvjpeg PRIVATE CUDA::nvjpeg CUDA::cudart)
+  target_link_libraries(prism_nvjpeg PRIVATE CUDA::nvjpeg CUDA::cudart Threads::Threads)
+  target_compile_definitions(prism_nvjpeg PRIVATE PRISM_CUDA_LEAST=${PRISM_CUDA_LEAST})
   file(WRITE "${CMAKE_BINARY_DIR}/nvjpeg-build.json" "{\"enabled\":true,\"toolkit\":\"${CUDAToolkit_VERSION}\"}\n")
   install(TARGETS prism_nvjpeg LIBRARY DESTINATION libexec/ky-prism)
   message(STATUS "nvJPEG available: local CUDA ${CUDAToolkit_VERSION}; targets ${CMAKE_CUDA_ARCHITECTURES}; runtime AUTO with CPU fallback")
@@ -122,6 +133,8 @@ if(BUILD_TESTING)
   prism_engine_test(raster_source)
   prism_engine_test(stall)
   prism_engine_test(formats)
+  prism_engine_test(many_cores)
+  set_tests_properties(many_cores PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   prism_engine_test(video)
   set_tests_properties(video PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   add_executable(prism-pixel_simd-test tests/pixel_simd.cpp src/pixel_simd.cpp)

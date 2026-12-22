@@ -1,4 +1,5 @@
 #include "document.h"
+#include "jpeg_pieces.h"
 #include "nvjpeg_backend.h"
 #include "pixel_simd.h"
 #include "thumbnail_cache.h"
@@ -13,7 +14,11 @@
 #include <QThreadPool>
 #include <QtConcurrent>
 #include <cmath>
+#include <cstdio> // jpeglib.h needs it
+#include <cstdlib>
 #include <iostream>
+#include <jpeglib.h>
+#include <random>
 static void check(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
@@ -71,6 +76,33 @@ static double worstRow(const Shown &a, const Shown &b) {
     worst = std::max(worst, difference({{}, {p.copy(0, y, p.width(), 1)}},
                                        {{}, {q.copy(0, y, q.width(), 1)}}));
   return worst;
+}
+// The same picture with a restart marker after every row of blocks, as many
+// cameras write it: not one coefficient changes.
+static QByteArray withMarkers(const QByteArray &jpeg) {
+  jpeg_decompress_struct in{};
+  jpeg_compress_struct out{};
+  jpeg_error_mgr errors{};
+  in.err = out.err = jpeg_std_error(&errors);
+  jpeg_create_decompress(&in);
+  jpeg_create_compress(&out);
+  jpeg_mem_src(&in, reinterpret_cast<const unsigned char *>(jpeg.constData()),
+               static_cast<unsigned long>(jpeg.size()));
+  jpeg_read_header(&in, TRUE);
+  unsigned char *data = nullptr;
+  unsigned long size = 0;
+  jpeg_mem_dest(&out, &data, &size);
+  auto *coefficients = jpeg_read_coefficients(&in);
+  jpeg_copy_critical_parameters(&in, &out);
+  out.restart_in_rows = 1;
+  jpeg_write_coefficients(&out, coefficients);
+  jpeg_finish_compress(&out);
+  jpeg_finish_decompress(&in);
+  jpeg_destroy_compress(&out);
+  jpeg_destroy_decompress(&in);
+  QByteArray result(reinterpret_cast<const char *>(data), qsizetype(size));
+  std::free(data);
+  return result;
 }
 // Whole photographs for the screen: the card against the processor.
 static QJsonObject photographs(const QString &directory) {
@@ -135,6 +167,51 @@ static QJsonObject photographs(const QString &directory) {
     check(part == show(path, "nvjpeg").parts.at(4),
           "photo differs when decoded later");
     ++whole;
+  }
+  // Cut at its restart markers and decoded by several threads, a photo has
+  // exactly the pixels it has when the card takes it in one go.
+  for (const int quality : {95, 80}) { // full and halved colour resolution
+    const auto path = directory + "/whole.jpg", cut = directory + "/pieces.jpg";
+    picture.crop(0, 0, 2027, 1331)
+        .jpegsave(path.toUtf8().constData(),
+                  VImage::option()->set("Q", quality));
+    QFile in(path), out(cut);
+    check(in.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly),
+          "marked fixture");
+    auto marked = withMarkers(in.readAll());
+    check(!JpegPieces(reinterpret_cast<const uchar *>(marked.constData()),
+                      size_t(marked.size()), 2027, 1331, 16)
+               .empty(),
+          "photo with markers cannot be cut");
+    out.write(marked);
+    out.close();
+    check(show(path, "nvjpeg").parts == show(cut, "nvjpeg").parts,
+          "photo differs when it is decoded in pieces");
+    check(NvjpegBackend::photos() == (whole += 2),
+          "photo in pieces silently used the CPU");
+    // Damaged: whatever the card says, the photo ends as without a card.
+    std::minstd_rand chance(9);
+    for (int n = 0; n < 12; ++n) {
+      auto bytes = marked;
+      for (int k = 0; k < 3; ++k)
+        bytes[qsizetype(chance() % unsigned(bytes.size() - 700)) + 700] =
+            char(chance() & 0xff);
+      if (n % 4 == 3)
+        bytes.truncate(bytes.size() / 2);
+      QFile file(cut);
+      check(file.open(QIODevice::WriteOnly) && file.write(bytes) > 0,
+            "damaged fixture");
+      file.close();
+      try {
+        show(cut, "nvjpeg");
+      } catch (const std::exception &) {
+        vips_error_clear();
+      }
+    }
+    whole = NvjpegBackend::photos();
+    check(show(path, "nvjpeg").parts.size() > 4 &&
+              NvjpegBackend::photos() == ++whole,
+          "card gave up after damaged photos");
   }
   // Left to the processor: grey, and what the card has no room for.
   const auto grey = save("photo-grey.jpg", picture.extract_band(1));
