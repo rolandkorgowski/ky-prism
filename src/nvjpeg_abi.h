@@ -10,5 +10,9 @@ struct PrismNvjpegApi {
   int (*decode)(void *, const unsigned char *, size_t, int, int,
                 unsigned char *, int, int, int (*)(void *), void *, char *,
                 size_t);
+  // Gives the graphics memory of idle decoders back; returns the bytes that
+  // are still held. Safe while other threads decode.
+  size_t (*trim)(void *);
 };
+constexpr uint32_t prismNvjpegAbi = 2;
 using PrismNvjpegEntry = const PrismNvjpegApi *(*)();

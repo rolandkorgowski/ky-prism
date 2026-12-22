@@ -53,7 +53,7 @@ class ThumbnailCache final : public QObject {
   QSet<QString> queued;
   QHash<QString, std::shared_ptr<std::atomic_bool>> running;
   QSet<QString> runningVideoKeys;
-  QTimer pumpDelay, changeDelay;
+  QTimer pumpDelay, changeDelay, gpuIdle;
   QString diskDirectory;
   int workers = 1, photoWorkers = 1, videoWorkers = 1, runningVideos = 0;
   int budgetKiB = 0; // the usual cache; fitMemory() may allow more

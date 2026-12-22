@@ -209,34 +209,87 @@ struct Context {
   Budget budget;
   std::mutex mutex;
   std::condition_variable changed;
-  std::array<bool, 2> used{false, false};
-  // Budget outlives both sessions and all allocator callbacks.
-  std::array<std::unique_ptr<Session>, 2> sessions;
+  static constexpr size_t most = 4;
+  std::array<bool, most> used{};
+  // Graphics memory each session may hold by now, idle or not.
+  std::array<size_t, most> held{};
+  // Budget outlives the sessions and all allocator callbacks.
+  std::array<std::unique_ptr<Session>, most> sessions;
   ~Context() {
     cudaSetDevice(device);
     sessions = {};
   }
+  // With `mutex` held: a free session for a photo that needs `need` bytes, or
+  // -1 to wait. Small photos run four at a time; a 100 Mpx one takes 1.4 GiB,
+  // so of those only as many as the budget holds. Idle sessions make room
+  // first. A photo larger than the whole budget is tried when it is alone.
+  int take(size_t need) {
+    size_t total = 0;
+    int best = -1;
+    bool busy = false;
+    for (size_t i = 0; i < most; ++i) {
+      total += held[i];
+      busy |= used[i];
+      if (!used[i] && (best < 0 || held[i] > held[size_t(best)]))
+        best = int(i);
+    }
+    if (best < 0)
+      return -1;
+    const auto index = size_t(best);
+    const auto fits = [&] {
+      return total - held[index] + std::max(held[index], need) <= budget.limit;
+    };
+    for (size_t i = 0; i < most && !fits(); ++i)
+      if (!used[i] && i != index && held[i]) {
+        total -= held[i];
+        drop(i);
+      }
+    if (!fits() && busy)
+      return -1;
+    used[index] = true;
+    held[index] = std::max(held[index], need);
+    return best;
+  }
+  void drop(size_t index) {
+    cudaSetDevice(device);
+    sessions[index].reset();
+    held[index] = 0;
+  }
 };
+// What a photo takes: our RGB copy and resize buffers, and up to 11.8 bytes a
+// pixel in nvJPEG (measured with 12 to 102 Mpx, 4:4:4, baseline and
+// progressive; 4:2:0 takes half).
+size_t memoryFor(int iw, int ih, int ow) {
+  return (size_t(iw) + 43) * 3 * size_t(ih) + size_t(ow) * size_t(ih) * 16 +
+         size_t(iw) * size_t(ih) * 12 + 8 * MiB;
+}
 struct Lease {
   Context &context;
   size_t index;
-  Lease(Context &c, int (*cancel)(void *), void *arg) : context(c) {
+  Lease(Context &c, size_t need, int (*cancel)(void *), void *arg)
+      : context(c) {
+    const auto patience =
+        std::chrono::steady_clock::now() + std::chrono::seconds(3);
     std::unique_lock lock(c.mutex);
     for (;;) {
       if (cancel && cancel(arg))
         throw Failure(4, "nvJPEG: cancelled while waiting");
-      for (index = 0; index < c.used.size(); ++index)
-        if (!c.used[index]) {
-          c.used[index] = true;
-          return;
-        }
+      if (const int found = c.take(need); found >= 0) {
+        index = size_t(found);
+        return;
+      }
+      // A large photo is not held up by an endless stream of small ones.
+      if (std::chrono::steady_clock::now() > patience)
+        throw Failure(3, "nvJPEG: graphics memory busy; CPU fallback");
       c.changed.wait_for(lock, std::chrono::milliseconds(10));
     }
   }
   ~Lease() {
     std::lock_guard lock(context.mutex);
     context.used[index] = false;
-    context.changed.notify_one();
+    if (!context.sessions[index]) // a failed decode took it down
+      context.held[index] = 0;
+    context.changed.notify_all();
   }
 };
 void *create(char *message, size_t cap) {
@@ -265,7 +318,15 @@ void *create(char *message, size_t cap) {
     auto context = std::make_unique<Context>();
     context->device = choice;
     context->budget.deviceIndex = choice;
-    context->budget.limit = std::min<size_t>(3ULL * 1024 * MiB, free / 3 * 2);
+    // Half of a large free card (4 photos of 48 Mpx take 2.7 GiB), two thirds
+    // of a small one. Idle sessions give theirs back: see trim().
+    context->budget.limit =
+        std::max(std::min<size_t>(3072 * MiB, free / 3 * 2),
+                 std::min<size_t>(6144 * MiB, free / 2));
+    if (const char *value = std::getenv("PRISM_CUDA_MEMORY_MIB"))
+      if (const long mib = std::strtol(value, nullptr, 10); mib >= 128)
+        context->budget.limit =
+            std::min(context->budget.limit, size_t(mib) * MiB);
     std::string description = "nvJPEG GPU_HYBRID + CUDA Lanczos3: ";
     description += props.name;
     text(message, cap, description.c_str());
@@ -279,6 +340,17 @@ void *create(char *message, size_t cap) {
   }
 }
 void destroy(void *p) { delete static_cast<Context *>(p); }
+size_t trim(void *p) {
+  auto &context = *static_cast<Context *>(p);
+  {
+    std::lock_guard lock(context.mutex);
+    for (size_t i = 0; i < Context::most; ++i)
+      if (!context.used[i] && context.sessions[i])
+        context.drop(i);
+  }
+  std::lock_guard lock(context.budget.mutex);
+  return context.budget.used;
+}
 int decode(void *value, const unsigned char *bytes, size_t length, int iw,
            int ih, unsigned char *out, int ow, int oh, int (*cancel)(void *),
            void *arg, char *error, size_t cap) {
@@ -290,7 +362,7 @@ int decode(void *value, const unsigned char *bytes, size_t length, int iw,
   }
   auto &context = *static_cast<Context *>(value);
   try {
-    Lease lease(context, cancel, arg);
+    Lease lease(context, memoryFor(iw, ih, ow), cancel, arg);
     cu(cudaSetDevice(context.device), "cudaSetDevice");
     auto &slot = context.sessions[lease.index];
     try {
@@ -377,7 +449,7 @@ int decode(void *value, const unsigned char *bytes, size_t length, int iw,
     return 3;
   }
 }
-const PrismNvjpegApi api{1, &create, &destroy, &decode};
+const PrismNvjpegApi api{prismNvjpegAbi, &create, &destroy, &decode, &trim};
 } // namespace
 extern "C" __attribute__((visibility("default"))) const PrismNvjpegApi *
 prism_nvjpeg_api() {

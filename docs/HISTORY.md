@@ -127,6 +127,25 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Na systemach bez `/proc/meminfo` (FreeBSD, OpenBSD) i poniżej 16 GB zostaje
   dotychczasowy limit. `PRISM_THUMB_RAM_MIB` (128–16384) ustawia stały.
 
+### RTX: cztery zdjęcia naraz zamiast dwóch
+
+- Karta (RTX 4070) była zajęta w około 40 %: dekodowała najwyżej dwa zdjęcia
+  naraz. Teraz do czterech. Miniatury na sekundę (pliki w pamięci systemu,
+  4 zadania): 12 Mpx 231 zamiast 130, 24 Mpx 124 zamiast 69, 48 Mpx 61 zamiast
+  35. Obciążenie procesora na sztukę bez zmian. Przy wolnym dysku USB dalej
+  ogranicza dysk.
+- Pamięć karty jest przydzielana według rozmiaru zdjęcia (100 Mpx 4:4:4 bierze
+  1,4 GiB, 12 Mpx 0,2 GiB). Ile zdjęć się mieści, tyle idzie naraz, reszta
+  czeka; po 3 s czekania zdjęcie robi procesor. Budżet: połowa wolnej pamięci,
+  najwyżej 6 GiB (na małej karcie jak dotąd: dwie trzecie, najwyżej 3 GiB).
+  `PRISM_CUDA_MEMORY_MIB` zmniejsza go.
+- 15 s po ostatniej miniaturze cała ta pamięć wraca do karty (41 ms). Dotąd
+  program trzymał ją do zamknięcia. Wraca też od razu, gdy brakuje RAM albo
+  gdy karta nie ma miejsca na oglądane zdjęcie.
+- Sprawdzone i odrzucone: sprzętowy dekoder JPEG (nvJPEG 12 i 13 odmawiają go
+  na tej karcie) oraz AVX-512 przy zamianie RGB na RGBA (14,7 µs zamiast
+  16,3 µs na miniaturę, bez znaczenia).
+
 ## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał

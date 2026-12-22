@@ -348,6 +348,13 @@ ThumbnailCache::ThumbnailCache(QObject *parent)
   pumpDelay.setSingleShot(true);
   changeDelay.setSingleShot(true);
   changeDelay.setInterval(16);
+  // The decoders on the graphics card hold up to a few GiB of its memory.
+  gpuIdle.setSingleShot(true);
+  gpuIdle.setInterval(15000);
+  connect(&gpuIdle, &QTimer::timeout, this, [this] {
+    if (running.isEmpty())
+      QThreadPool::globalInstance()->start([] { NvjpegBackend::trim(); });
+  });
   connect(&pumpDelay, &QTimer::timeout, this, &ThumbnailCache::pump);
   connect(&changeDelay, &QTimer::timeout, this, &ThumbnailCache::changed);
 }
@@ -393,6 +400,8 @@ void ThumbnailCache::setMemoryLow(bool low) {
   memoryLow = low;
   limitCache(low ? budgetKiB / 4 : budgetKiB);
   workers = low ? 1 : photoWorkers;
+  if (low)
+    QThreadPool::globalInstance()->start([] { NvjpegBackend::trim(); });
   pump();
 }
 void ThumbnailCache::fitMemory(const SystemMemory &memory) {
@@ -523,6 +532,7 @@ void ThumbnailCache::start(const Job &job) {
         }
         queued.remove(key);
         watcher->deleteLater();
+        gpuIdle.start(); // counts from the last thumbnail
         if (!result.cancelled && !result.image.isNull()) {
           if (result.needsFull)
             ++previews;

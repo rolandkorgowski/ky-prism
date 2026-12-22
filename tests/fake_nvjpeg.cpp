@@ -29,9 +29,10 @@ int decode(void *, const unsigned char *, size_t, int, int, unsigned char *out,
   }
   return 0;
 }
+size_t trim(void *) { return 0; }
 } // namespace
 extern "C" const PrismNvjpegApi *prism_nvjpeg_api() {
-  static const PrismNvjpegApi good{1, create, destroy, decode},
-      bad{9876, create, destroy, decode};
+  static const PrismNvjpegApi good{prismNvjpegAbi, create, destroy, decode, trim},
+      bad{9876, create, destroy, decode, trim};
   return std::getenv("PRISM_FAKE_NVJPEG_BAD_ABI") ? &bad : &good;
 }

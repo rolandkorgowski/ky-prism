@@ -186,6 +186,33 @@ int main(int argc, char **argv) {
       }
       check(cancelled, "nvJPEG cancellation ignored");
       token->store(false);
+      // Idle decoders give the card's memory back and start again on demand.
+      const auto held = NvjpegBackend::trim();
+      report["vram_after_trim"] = double(held);
+      check(held == 0, "idle nvJPEG decoders keep graphics memory");
+      check(!decodeThumbnail(directory + "/flat.jpg", 512, token).isNull() &&
+                NvjpegBackend::decoded() == before + 25,
+            "nvJPEG does not start again after giving its memory back");
+      // Giving memory back while others decode must not disturb them.
+      std::atomic_bool decoding{true};
+      auto trimming = QtConcurrent::run([&decoding] {
+        while (decoding)
+          NvjpegBackend::trim();
+      });
+      QList<QFuture<QImage>> disturbed;
+      for (int i = 0; i < 16; ++i)
+        disturbed.append(QtConcurrent::run(&pool, [&directory, token] {
+          return decodeThumbnail(directory + "/gradient.jpg", 512, token);
+        }));
+      bool intact = true;
+      const auto expected =
+          decodeThumbnail(directory + "/gradient.jpg", 512, token);
+      for (auto &future : disturbed)
+        intact &= future.result() == expected;
+      decoding = false;
+      trimming.waitForFinished();
+      check(intact && NvjpegBackend::decoded() == before + 42,
+            "giving memory back disturbed other decodes");
     }
   } catch (const std::exception &e) {
     report["error"] = QString::fromUtf8(e.what());

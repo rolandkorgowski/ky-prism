@@ -2,6 +2,7 @@
 #include "document.h"
 #include "icons.h"
 #include "language.h"
+#include "nvjpeg_backend.h"
 #include "shaders.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -440,6 +441,7 @@ struct PhotoView::Impl : QObject {
       // (until the next photo).
       gpuLimit = std::max<quint64>(gpuBytes / 2, 64ULL * 1024 * 1024);
       dropHiddenTextures();
+      NvjpegBackend::trim();
       error = create();
     }
     if (error == GL_OUT_OF_MEMORY && t.level >= 0) {

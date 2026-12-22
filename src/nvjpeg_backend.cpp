@@ -66,8 +66,8 @@ struct Loader {
     }
     auto entry =
         reinterpret_cast<PrismNvjpegEntry>(dlsym(library, "prism_nvjpeg_api"));
-    if (!entry || !(api = entry()) || api->version != 1 || !api->create ||
-        !api->destroy || !api->decode) {
+    if (!entry || !(api = entry()) || api->version != prismNvjpegAbi ||
+        !api->create || !api->destroy || !api->decode || !api->trim) {
       note = "nvJPEG module ABI mismatch";
       return false;
     }
@@ -75,6 +75,10 @@ struct Loader {
     context = api->create(text, sizeof(text));
     note = QString::fromUtf8(text);
     return context;
+  }
+  quint64 trim() {
+    std::lock_guard lock(mutex);
+    return context ? api->trim(context) : 0;
   }
   void error(const QString &text) {
     std::lock_guard lock(mutex);
@@ -205,4 +209,5 @@ QString NvjpegBackend::diagnostic() {
 quint64 NvjpegBackend::decoded() { return successes.load(); }
 quint64 NvjpegBackend::fallbacks() { return misses.load(); }
 bool NvjpegBackend::available() { return loader().init(); }
+quint64 NvjpegBackend::trim() { return loader().trim(); }
 void NvjpegBackend::shutdown() { loader().shutdown(); }
