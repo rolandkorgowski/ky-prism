@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <iostream>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <unistd.h>
 void check(bool ok, const char *s) {
   if (!ok)
@@ -133,8 +134,8 @@ int main(int argc, char **argv) {
     auto groups = scan.groups;
     check(groups.size() == 1 && groups[0].paths == QStringList{b, a, c, numbered},
           "same content under any name, the original first");
-    check(groups[0].name == "photo.jpg" && groups[0].modified.size() == 4 &&
-              groups[0].modified[0] < groups[0].modified[1],
+    check(groups[0].name == "photo.jpg" && groups[0].stamps.size() == 4 && !groups[0].video &&
+              groups[0].stamps[0].modified() < groups[0].stamps[1].modified(),
           "group header");
     check(scan.files == 6 && !scan.unreadable && !scan.changed,
           "photographs and films only");
@@ -181,11 +182,19 @@ int main(int argc, char **argv) {
       return QFileInfo::exists(a) && QFileInfo::exists(b) &&
              QFileInfo::exists(c) && QFileInfo::exists(numbered);
     };
+    // What the disk holds now; every file touched since a search is refused.
+    const auto look = [&] {
+      groups = FileOps::duplicates(root, token);
+      check(groups.size() == 1, "one group");
+    };
+    check(FileOps::changedCopies(groups, token).isEmpty(), "nothing changed");
     auto report = FileOps::trashCopies(groups, {a, b, c, numbered}, token);
     check(!report.trashed && report.skipped == 4 && everything(),
           "two chosen copies vouched for each other");
     // The copies that should stay changed since the question.
     write(b, "diff");
+    check(FileOps::changedCopies(groups, token) == QStringList{b},
+          "the changed copy is told");
     report = FileOps::trashCopies(groups, {a, c, numbered}, token);
     check(!report.trashed && report.skipped == 3 && everything(),
           "last original removed");
@@ -193,7 +202,17 @@ int main(int argc, char **argv) {
     check(QFile::remove(b) && !::link(QFile::encodeName(a).constData(),
                                       QFile::encodeName(b).constData()),
           "second name");
-    report = FileOps::trashCopies(groups, {a, c, numbered}, token);
+    // The group as if it had been read after that: only the check that the
+    // staying copy is another file protects `a` now.
+    {
+      auto linked = groups;
+      struct stat st{};
+      check(!lstat(QFile::encodeName(a).constData(), &st), "stat");
+      auto &stamp = linked[0].stamps[linked[0].paths.indexOf(a)];
+      stamp.changeSec = qint64(st.st_ctim.tv_sec);
+      stamp.changeNsec = qint64(st.st_ctim.tv_nsec);
+      report = FileOps::trashCopies(linked, {a, c, numbered}, token);
+    }
     check(QFileInfo::exists(a) && report.trashed == 2 && report.skipped == 1,
           "the only file removed for its second name");
     check(QFile::remove(b), "second name removed");
@@ -201,8 +220,9 @@ int main(int argc, char **argv) {
     write(c, "same");
     // Not of the group, or changed while it was compared.
     refuses([&] { FileOps::trash(groups.first(), d, token); });
-    write(a, "same");
     for (const char *content : {"evil", "same"}) { // written anew counts too
+      write(a, "same");
+      look();
       report = FileOps::trashCopies(groups, {a}, token, [&](auto done, auto) {
         if (!done) {
           QThread::msleep(20);
@@ -213,11 +233,18 @@ int main(int argc, char **argv) {
             "changed selected file removed");
     }
     // Destructive path tested ONLY inside our disposable temporary directory.
+    report = FileOps::trashCopies(groups, {a}, token);
+    check(!report.trashed && report.skipped == 1 && QFileInfo::exists(a),
+          "written since the search: not what was chosen");
+    look();
     report = FileOps::trashCopies(groups, {a, c}, token);
-    check(report.trashed == 2 && report.trashedPaths == QStringList{a, c} &&
+    check(report.trashed == 2 &&
+              QSet<QString>(report.trashedPaths.cbegin(),
+                            report.trashedPaths.cend()) == QSet<QString>{a, c} &&
               report.error.isEmpty() && !QFileInfo::exists(a) &&
               !QFileInfo::exists(c) && read(b) == "same",
           "trash selected copies failed");
+    check(FileOps::duplicates(root, token).isEmpty(), "one copy is no group");
     refuses([&] { FileOps::trash(groups.first(), b, token); });
     check(QFileInfo::exists(b), "last remaining copy removed");
     BrowserHistory history;

@@ -7,20 +7,47 @@
 #include <QStringList>
 #include <atomic>
 #include <memory>
+// A file as it was read. Its bytes are the same while all of this is.
+struct FileStamp {
+  quint64 device = 0, inode = 0;
+  qint64 size = 0, modSec = 0, modNsec = 0, changeSec = 0, changeNsec = 0;
+  qint64 modified() const { return modSec * 1000 + modNsec / 1000000; }
+  bool operator==(const FileStamp &) const = default;
+};
 // Files with exactly the same bytes, whatever their names. The first path is
 // the likely original: no "(1)" or "kopia" in its name, then the oldest.
 struct DuplicateGroup {
   QString name, md5; // name: of the first path
-  qint64 size = 0;
+  qint64 size = 0;   // of each copy, in bytes
+  bool video = false; // told by the content, not by the name
   QStringList paths;
-  QList<qint64> modified; // of each path, ms since the epoch
+  QList<FileStamp> stamps; // of each path, when it was read
   void remove(const QString &path) {
     if (const auto i = paths.indexOf(path); i >= 0) {
       paths.removeAt(i);
-      modified.removeAt(i);
+      stamps.removeAt(i);
     }
     if (!paths.isEmpty())
       name = paths.first().mid(paths.first().lastIndexOf('/') + 1);
+  }
+};
+// How many duplicates, that is copies beyond the one that stays in each group.
+struct DuplicateCount {
+  int groups = 0, copies = 0;
+  qint64 bytes = 0;
+  void add(const DuplicateGroup &group, qsizetype spare) {
+    if (spare < 1)
+      return;
+    ++groups;
+    copies += int(spare);
+    bytes += group.size * spare;
+  }
+};
+struct DuplicateSummary {
+  DuplicateCount all, photos, videos;
+  void add(const DuplicateGroup &group, qsizetype spare) {
+    all.add(group, spare);
+    (group.video ? videos : photos).add(group, spare);
   }
 };
 struct DuplicateScan {
@@ -112,10 +139,17 @@ public:
   static QList<DuplicateGroup>
   duplicates(const QString &root, const std::shared_ptr<std::atomic_bool> &,
              const Progress & = {});
+  // The paths of the groups that are gone or were touched since they were
+  // read, looked up on the disk now. What the groups say without them is true.
+  // Progress: files looked up, of all.
+  static QStringList changedCopies(const QList<DuplicateGroup> &,
+                                   const std::shared_ptr<std::atomic_bool> &,
+                                   const Progress & = {});
   // Moves the chosen copies to the system trash, called only after the GUI's
-  // confirmation. Never deletes permanently. Each file goes only after it was
-  // compared, byte by byte, with a copy of its group that was not chosen: two
-  // chosen copies never vouch for each other, and one always stays.
+  // confirmation. Never deletes permanently. Each file goes only if it was not
+  // touched since the search and after it was compared, byte by byte, with a
+  // copy of its group that was not chosen: two chosen copies never vouch for
+  // each other, and one always stays.
   // A copy that changed is skipped; stops at the first error of the trash.
   static TrashReport trashCopies(const QList<DuplicateGroup> &,
                                  const QSet<QString> &chosen,

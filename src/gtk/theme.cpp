@@ -429,7 +429,10 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-dialog-root .prism-dup-place:hover .prism-dup-change { color: ACCENT; }
 .prism-dup-frame { padding: 0; }
 .prism-dup-bar { padding: 7px 18px 7px 14px; border-bottom: 1px solid EDGE; }
-.prism-dup-summary { font-weight: 600; }
+.prism-dup-summary { font-weight: 600; font-feature-settings: "tnum"; }
+.prism-dialog-root .prism-dup-kind { font-size: 0.88em; padding: 2px 10px; border-radius: 99px; background-color: FG10; font-feature-settings: "tnum"; }
+.prism-dialog-root .prism-dup-kind.none { color: FG60; background-color: FG05; }
+.prism-dialog-root .prism-dup-notice { font-size: 0.88em; color: FG70; }
 .prism-dup-frame > scrolledwindow { margin: 4px 0 4px 6px; }
 .prism-dup-frame > scrolledwindow > listview { margin-right: 8px; }
 .prism-dialog-root button.destructive.armed { background-image: none; background-color: #d23c50; border-color: #d23c50; color: #ffffff; }

@@ -433,18 +433,57 @@ bool copyName(const QString &path) {
           QRegularExpression::UseUnicodePropertiesOption);
   return copy.match(QFileInfo(path).completeBaseName()).hasMatch();
 }
+FileStamp stampOf(const struct stat &st) {
+  return {quint64(st.st_dev),         quint64(st.st_ino),
+          qint64(st.st_size),         qint64(st.st_mtim.tv_sec),
+          qint64(st.st_mtim.tv_nsec), qint64(st.st_ctim.tv_sec),
+          qint64(st.st_ctim.tv_nsec)};
+}
+// Still a regular file, and the one that was read.
+bool untouched(const QString &path, const FileStamp &stamp) {
+  struct stat st{};
+  return !lstat(QFile::encodeName(path).constData(), &st) &&
+         S_ISREG(st.st_mode) && stampOf(st) == stamp;
+}
 struct Candidate {
   QString path;
-  qint64 modified = 0;
+  FileStamp stamp;
 };
+// 1 a film, 0 a photograph, -1 not told by the first bytes.
+int filmByContent(const QByteArray &head) {
+  const auto at = [&](qsizetype i, const char *text) {
+    return head.mid(i, qsizetype(std::strlen(text))) == text;
+  };
+  if (at(0, "\xff\xd8\xff") || at(0, "\x89PNG") || at(0, "FUJIFILM") ||
+      (at(0, "RIFF") && at(8, "WEBP")))
+    return 0;
+  if (at(0, "II*") || head.startsWith(QByteArray("MM\0*", 4)) ||
+      at(0, "II+") || at(0, "IIU") || at(0, "IIRO") || at(0, "IIRS") ||
+      at(0, "MMOR"))
+    return 0;
+  if (at(4, "ftyp")) {
+    static const QSet<QByteArray> pictures{"heic", "heix", "heim", "heis",
+                                           "hevc", "hevx", "mif1", "msf1",
+                                           "avif", "avis", "miaf", "crx "};
+    return !pictures.contains(head.mid(8, 4));
+  }
+  if (at(4, "moov") || at(4, "mdat") || at(4, "wide") || at(4, "pnot") ||
+      at(0, "\x1a\x45\xdf\xa3") || at(0, "\x30\x26\xb2\x75") ||
+      (at(0, "RIFF") && at(8, "AVI ")) ||
+      head.startsWith(QByteArray("\0\0\1\xba", 4)) ||
+      head.startsWith(QByteArray("\0\0\1\xb3", 4)))
+    return 1;
+  return -1;
+}
 // The first and the last bytes: enough to tell nearly all different files of
 // one size apart, without reading them whole.
-QByteArray sample(const QString &path, qint64 size) {
+QByteArray sample(const QString &path, qint64 size, int *film) {
   constexpr qint64 part = 16 * 1024;
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
     return {};
   QByteArray bytes = file.read(std::min(size, part));
+  *film = filmByContent(bytes);
   if (size > part) {
     const qint64 rest = std::min(size - part, part);
     if (!file.seek(size - rest))
@@ -468,7 +507,7 @@ FileOps::findDuplicates(const QString &root,
   QElapsedTimer clock;
   clock.start();
   // 1. Same size. The list alone is read here, no file is opened.
-  QHash<qint64, QList<Candidate>> sizes;
+  QHash<qint64, QStringList> sizes;
   QStringList folders{QDir::cleanPath(QFileInfo(root).absoluteFilePath())};
   qint64 entries = 0;
   while (!folders.isEmpty()) {
@@ -501,13 +540,12 @@ FileOps::findDuplicates(const QString &root,
       }
       if (++scan.files > 500000)
         fail("Limit 500 000 zdjęć i filmów. Wybierz mniejszy katalog.");
-      sizes[info.size()].append(
-          {path, info.lastModified().toMSecsSinceEpoch()});
+      sizes[info.size()].append(path);
     }
   }
   // 2. One name of each file, and the same beginning and end.
   struct Alike {
-    qint64 size;
+    int film = -1;
     QList<Candidate> files;
   };
   QList<Alike> alike;
@@ -516,11 +554,11 @@ FileOps::findDuplicates(const QString &root,
     if (size.value().size() < 2)
       continue;
     QSet<QPair<quint64, quint64>> seen;
-    QHash<QByteArray, QList<Candidate>> samples;
-    for (const auto &file : size.value()) {
+    QHash<QByteArray, Alike> samples;
+    for (const auto &path : size.value()) {
       checkCancel(token);
       struct stat st{};
-      if (lstat(QFile::encodeName(file.path).constData(), &st) ||
+      if (lstat(QFile::encodeName(path).constData(), &st) ||
           !S_ISREG(st.st_mode) || st.st_size != size.key()) {
         ++scan.changed;
         continue;
@@ -529,27 +567,32 @@ FileOps::findDuplicates(const QString &root,
       if (seen.contains(identity))
         continue;
       seen.insert(identity);
-      const auto bytes = sample(file.path, size.key());
+      int film = -1;
+      const auto bytes = sample(path, size.key(), &film);
       if (bytes.isEmpty())
         ++scan.unreadable;
-      else
-        samples[bytes].append(file);
+      else {
+        auto &same = samples[bytes];
+        same.film = film;
+        same.files.append({path, stampOf(st)});
+      }
       if (progress && clock.elapsed() >= 100) {
         progress(entries, -1);
         clock.restart();
       }
     }
-    for (const auto &files : std::as_const(samples))
-      if (files.size() > 1) {
-        alike.append({size.key(), files});
-        total += size.key() * files.size();
+    for (const auto &same : std::as_const(samples))
+      if (same.files.size() > 1) {
+        alike.append(same);
+        total += size.key() * same.files.size();
       }
   }
   // 3. The whole content.
   qint64 done = 0;
-  for (const auto &[size, files] : std::as_const(alike)) {
+  for (const auto &same : std::as_const(alike)) {
+    const qint64 size = same.files.first().stamp.size;
     QHash<QString, QList<Candidate>> contents;
-    for (const auto &file : files) {
+    for (const auto &file : same.files) {
       checkCancel(token);
       try {
         qint64 read = 0;
@@ -562,7 +605,8 @@ FileOps::findDuplicates(const QString &root,
               }
             },
             &read);
-        if (read == size)
+        // The stamp is older than the reading: it covers all that was read.
+        if (read == size && untouched(file.path, file.stamp))
           contents[md5].append(file);
         else
           ++scan.changed;
@@ -572,24 +616,26 @@ FileOps::findDuplicates(const QString &root,
       }
       done += size;
     }
-    for (auto same = contents.begin(); same != contents.end(); ++same) {
-      auto &copies = same.value();
+    for (auto content = contents.begin(); content != contents.end(); ++content) {
+      auto &copies = content.value();
       if (copies.size() < 2)
         continue;
       std::sort(copies.begin(), copies.end(),
                 [](const Candidate &a, const Candidate &b) {
-                  return std::tuple(copyName(a.path), a.modified,
-                                    a.path.size(), a.path) <
-                         std::tuple(copyName(b.path), b.modified,
-                                    b.path.size(), b.path);
+                  return std::tuple(copyName(a.path), a.stamp.modSec,
+                                    a.stamp.modNsec, a.path.size(), a.path) <
+                         std::tuple(copyName(b.path), b.stamp.modSec,
+                                    b.stamp.modNsec, b.path.size(), b.path);
                 });
       DuplicateGroup group;
       group.name = QFileInfo(copies.first().path).fileName();
-      group.md5 = same.key();
+      group.md5 = content.key();
       group.size = size;
+      group.video =
+          same.film < 0 ? MediaTypes::isVideo(group.name) : same.film > 0;
       for (const auto &copy : std::as_const(copies)) {
         group.paths.append(copy.path);
-        group.modified.append(copy.modified);
+        group.stamps.append(copy.stamp);
       }
       scan.groups.append(group);
     }
@@ -607,6 +653,29 @@ FileOps::duplicates(const QString &root,
                     const std::shared_ptr<std::atomic_bool> &token,
                     const Progress &progress) {
   return findDuplicates(root, token, progress).groups;
+}
+QStringList
+FileOps::changedCopies(const QList<DuplicateGroup> &groups,
+                       const std::shared_ptr<std::atomic_bool> &token,
+                       const Progress &progress) {
+  QStringList changed;
+  QElapsedTimer clock;
+  clock.start();
+  qint64 seen = 0, total = 0;
+  for (const auto &group : groups)
+    total += group.paths.size();
+  for (const auto &group : groups)
+    for (qsizetype i = 0; i < group.paths.size(); ++i) {
+      checkCancel(token);
+      if (!untouched(group.paths.at(i), group.stamps.value(i)))
+        changed.append(group.paths.at(i));
+      ++seen;
+      if (progress && clock.elapsed() >= 100) {
+        progress(seen, total);
+        clock.restart();
+      }
+    }
+  return changed;
 }
 TrashReport FileOps::trashCopies(const QList<DuplicateGroup> &groups,
                                  const QSet<QString> &chosen,
@@ -647,7 +716,8 @@ TrashReport FileOps::trashCopies(const QList<DuplicateGroup> &groups,
         skip("pliku już nie ma");
         continue;
       }
-      if (!S_ISREG(before.st_mode) || before.st_size != group.size) {
+      if (!S_ISREG(before.st_mode) ||
+          stampOf(before) != group.stamps.value(group.paths.indexOf(path))) {
         skip("plik zmienił się od wyszukiwania");
         continue;
       }
@@ -669,7 +739,7 @@ TrashReport FileOps::trashCopies(const QList<DuplicateGroup> &groups,
           }
         } catch (const std::exception &) {
           if (!token->load())
-            throw;
+            continue; // cannot be read: it vouches for nothing
           r.cancelled = true;
           return r;
         }
@@ -703,6 +773,21 @@ TrashReport FileOps::trashCopies(const QList<DuplicateGroup> &groups,
       done += group.size;
       if (progress)
         progress(done, total);
+      // Written to in the instant between the last look and the move: the
+      // trash holds what it was then, and nothing more is moved.
+      if (const auto inTrash = file.fileName(); inTrash != path) {
+        struct stat kept{};
+        if (!lstat(QFile::encodeName(inTrash).constData(), &kept) &&
+            kept.st_dev == before.st_dev && kept.st_ino == before.st_ino &&
+            (kept.st_size != before.st_size ||
+             kept.st_mtim.tv_sec != before.st_mtim.tv_sec ||
+             kept.st_mtim.tv_nsec != before.st_mtim.tv_nsec)) {
+          r.error = "Plik zmienił się w chwili przenoszenia. Jest w koszu "
+                    "i można go przywrócić.";
+          r.failedFile = name;
+          return r;
+        }
+      }
       // One folder reached by two ways: the other name went with the file.
       if (lstat(QFile::encodeName(witness).constData(), &now)) {
         r.error = "Druga kopia zniknęła razem z tym plikiem. Plik jest w koszu "

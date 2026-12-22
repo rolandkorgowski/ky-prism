@@ -205,8 +205,20 @@ void message(GtkWindow *parent, const QString &title, const QString &text,
     gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
     gtk_label_set_selectable(GTK_LABEL(label), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(label), 64);
-    Gx::addClass(label, "prism-card");
-    gtk_box_append(GTK_BOX(s.body), label);
+    if (detail.count('\n') < 10) {
+      Gx::addClass(label, "prism-card");
+      gtk_box_append(GTK_BOX(s.body), label);
+    } else {
+      auto *scroll = gtk_scrolled_window_new();
+      Gx::addClass(scroll, "prism-card");
+      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                     GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+      gtk_scrolled_window_set_propagate_natural_height(
+          GTK_SCROLLED_WINDOW(scroll), TRUE);
+      gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 260);
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+      gtk_box_append(GTK_BOX(s.body), scroll);
+    }
   }
   auto *row = actionRow();
   gtk_box_append(GTK_BOX(row), spacer());

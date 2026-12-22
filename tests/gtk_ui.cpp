@@ -174,6 +174,15 @@ void withClass(GtkWidget *root, const char *name, QList<GtkWidget *> &found) {
        child = gtk_widget_get_next_sibling(child))
     withClass(child, name, found);
 }
+// A size as the window writes it, worked out here once more.
+QString sized(qint64 bytes) {
+  if (bytes < 1024)
+    return QString::number(bytes) + " B";
+  if (bytes < 1024 * 1024)
+    return QString::number(double(bytes) / 1024, 'f', bytes < 10240 ? 1 : 0) +
+           " KiB";
+  return QString::number(double(bytes) / 1048576, 'f', 1) + " MiB";
+}
 // Clicks the dialog button whose caption is `caption`.
 bool press(GtkWindow *dialog, const QString &caption) {
   return pressIn(dialog ? GTK_WIDGET(dialog) : nullptr, caption);
@@ -1998,6 +2007,15 @@ void scenario(const QString &photos, const QString &config,
               duplicates.marked().isEmpty(),
           "two groups under any name, nothing chosen in advance");
     pump(700);
+    const qint64 one = QFileInfo(place + "/a/one.png").size(),
+                 two = QFileInfo(place + "/a/two.png").size();
+    const auto foundText = textOf(content(dialogOf(gtkWindow)));
+    check(foundText.contains("3 duplikaty • " + sized(2 * one + two) +
+                             " • w 2 grupach\n") &&
+              foundText.contains("Zdjęcia: 3 (" + sized(2 * one + two) + ")\n") &&
+              foundText.contains("Filmy: 0\n") &&
+              duplicates.messageText().startsWith("Sprawdzono 6 zdjęć i filmów"),
+          "the totals are those of the disk");
     shot(content(dialogOf(gtkWindow)), "15b-duplicates-found");
     // The last copy of a group cannot be chosen.
     duplicates.toggleForTest(place + "/a/two.png");
@@ -2092,6 +2110,130 @@ void scenario(const QString &photos, const QString &config,
     closeDialog(own);
     waitFor([&] { return !dialogOf(gtkWindow); }, "duplicates window hidden");
   }
+  // Photographs and films apart; files that change before the yes; the window
+  // is gone from memory when it is closed.
+  {
+    const QString place = work + "/duplikaty-zmiany";
+    QDir().mkpath(place);
+    const auto put = [&](const char *name, const QByteArray &bytes) {
+      QFile file(place + "/" + name);
+      check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
+            "fixture");
+    };
+    const QByteArray film = QByteArray("\0\0\0\x18" "ftypisom\0\0\2\0isommp41", 24) +
+                            QByteArray(2000000, 'f');
+    solid(place + "/p.png", 64, 48, {10, 90, 200});
+    solid(place + "/r.png", 50, 48, {200, 90, 10});
+    check(QFile::copy(place + "/p.png", place + "/p (1).png") &&
+              QFile::copy(place + "/p.png", place + "/p (2).png") &&
+              QFile::copy(place + "/r.png", place + "/r (1).png"),
+          "photo fixtures");
+    put("f.mp4", film);
+    put("f (1).mp4", film);
+    put("f (2).mp4", film);
+    const qint64 p = QFileInfo(place + "/p.png").size(),
+                 r = QFileInfo(place + "/r.png").size(), f = film.size();
+    gpointer windowLeft = nullptr, listLeft = nullptr, lineLeft = nullptr;
+    QStringList left;
+    {
+      DuplicatesDialog duplicates(place, gtkWindow);
+      duplicates.trashed = [&](const QStringList &files) { left += files; };
+      duplicates.present();
+      duplicates.startForTest();
+      waitFor([&] { return !duplicates.active(); }, "second scan finished");
+      pump(300);
+      auto *own = dialogOf(gtkWindow);
+      auto *list = findType(content(own), GTK_TYPE_LIST_VIEW);
+      QList<GtkWidget *> lines;
+      withClass(list, "prism-dup-file", lines);
+      check(lines.size() >= 5, "lines on screen");
+      windowLeft = own;
+      listLeft = list;
+      lineLeft = lines.first();
+      for (gpointer *watched : {&windowLeft, &listLeft, &lineLeft})
+        g_object_add_weak_pointer(G_OBJECT(*watched), watched);
+      auto text = textOf(content(own));
+      check(text.contains("5 duplikatów • " + sized(2 * f + 2 * p + r) +
+                          " • w 3 grupach\n") &&
+                text.contains("Zdjęcia: 3 (" + sized(2 * p + r) + ")\n") &&
+                text.contains("Filmy: 2 (" + sized(2 * f) + ")\n"),
+            "photographs and films are told apart");
+      duplicates.markSpareForTest();
+      pump(250);
+      shot(content(own), "15e-duplicates-kinds");
+      // The copies that were to stay change: no question, a corrected list.
+      check(QFile::remove(place + "/r.png"), "another program deletes a file");
+      put("p.png", "zmienione");
+      duplicates.askForTest();
+      waitFor([&] { return !duplicates.active() && !duplicates.animating(); },
+              "the list is put right");
+      text = textOf(content(own));
+      check(!dialogOf(own) && left.isEmpty() &&
+                duplicates.messageText().startsWith(
+                    "Pliki zmieniły się od wyszukiwania, więc nic nie przeniesiono.") &&
+                duplicates.groupCount() == 2 && duplicates.marked().size() == 3 &&
+                text.contains("3 duplikaty • " + sized(2 * f + p) +
+                              " • w 2 grupach\n") &&
+                text.contains("Zdjęcia: 1 (" + sized(p) + ")\n") &&
+                text.contains("Filmy: 2 (" + sized(2 * f) + ")\n") &&
+                text.contains("2 pliki zmieniły się lub zniknęły od wyszukiwania"),
+            "changed files are neither counted nor moved, one copy stays");
+      shot(content(own), "15f-duplicates-changed");
+      const auto agreed = duplicates.marked();
+      duplicates.askForTest();
+      waitFor([&] { return dialogOf(own) != nullptr; }, "the question");
+      pump(200);
+      const auto question = textOf(content(dialogOf(own)));
+      check(question.contains("Zdjęcia: 1 (" + sized(p) + ")\nFilmy: 2 (" +
+                              sized(2 * f) + ")\nRazem: 3 (" + sized(2 * f + p) +
+                              ") w 2 grupach") &&
+                question.count("do kosza:  ") == 3 &&
+                question.count("zostaje:  ") == 2,
+            "the question tells the same as the list");
+      for (const auto &path : agreed)
+        check(question.contains("do kosza:  " + path), "every file is named");
+      shot(content(dialogOf(own)), "15g-duplicates-question");
+      // Changed while the question is open: this one is left where it is.
+      put("f (1).mp4", film + "x");
+      check(press(dialogOf(own), "Przenieś 3 pliki do kosza"), "yes");
+      waitFor([&] { return !duplicates.active() && !duplicates.animating() &&
+                           !left.isEmpty(); }, "moved what was agreed");
+      check(left.size() == 2 && QFileInfo::exists(place + "/f (1).mp4") &&
+                QFileInfo::exists(place + "/f.mp4") && !left.contains(place + "/f (1).mp4") &&
+                QFileInfo::exists(place + "/p.png") &&
+                duplicates.messageText().contains("Zdjęcia: 1 (" + sized(p) +
+                                                  "), filmy: 1 (" + sized(f) + ").") &&
+                duplicates.messageText().contains("f (1).mp4 — plik zmienił się"),
+            "a file changed during the question stays, and it is said");
+      check(duplicates.groupCount() == 0 &&
+                textOf(content(own)).contains("Lista jest nieaktualna"),
+            "an outdated list does not claim that all is tidy");
+      closeDialog(own);
+      pump(100);
+    }
+    waitFor([&] { return !windowLeft && !listLeft && !lineLeft; },
+            "the closed window left the memory");
+  }
+  // A question about many files scrolls its list; the buttons stay on screen.
+  {
+    QStringList many;
+    for (int i = 0; i < 200; ++i)
+      many << QString("do kosza:  /zdjęcia/kopia %1.jpg").arg(i);
+    int answer = -1;
+    Dialogs::message(gtkWindow, "Przenieść pliki do kosza?", "Razem",
+                     many.join('\n'), {"&Anuluj", "Przenieś"}, 0, 0,
+                     [&](int choice) { answer = choice; });
+    waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "long question");
+    pump(300);
+    auto *asked = dialogOf(gtkWindow);
+    check(findType(content(asked), GTK_TYPE_SCROLLED_WINDOW) &&
+              gtk_widget_get_height(content(asked)) < 600,
+          "a long list scrolls");
+    shot(content(asked), "15h-long-question");
+    check(press(asked, "Anuluj"), "cancel the long question");
+    waitFor([&] { return !dialogOf(gtkWindow); }, "long question closed");
+    check(answer == 0, "cancelled");
+  }
   // From the main window: a photo that went to the trash leaves the view.
   {
     const QString place = work + "/duplikaty-okno", before = window.currentPhoto();
@@ -2110,7 +2252,7 @@ void scenario(const QString &photos, const QString &config,
     waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "duplicates window");
     auto *own = dialogOf(gtkWindow);
     check(press(own, "Szukaj"), "search button");
-    waitFor([&] { return textOf(content(own)).contains("1 grupa"); },
+    waitFor([&] { return textOf(content(own)).contains("w 1 grupie"); },
             "the copy is found");
     check(typeKey(findType(content(own), GTK_TYPE_LIST_VIEW), GDK_KEY_a,
                   GDK_CONTROL_MASK) &&

@@ -3,6 +3,27 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## 0.22.0 — dokładne dane o duplikatach
+
+- Nad listą duplikatów: ile ich jest, ile zajmują i w ilu grupach, a niżej
+  osobno zdjęcia i filmy. Liczby są liczone z grup na liście, w podpowiedzi
+  także co do bajta. Duplikat to kopia ponad tę jedną, która zostaje.
+- O tym, czy to zdjęcie, czy film, decyduje zawartość, a nie nazwa pliku.
+- Każda kopia ma zapamiętany stan z chwili odczytu (rozmiar, czasy, numer
+  pliku). Przed pytaniem o kosz program sprawdza zaznaczone grupy na dysku.
+  Gdy coś się zmieniło, nie pyta, tylko poprawia listę i liczby.
+- Pytanie podaje zdjęcia, filmy i razem, a pod spodem pliki „do kosza” i te,
+  które zostają. Po „tak” przenoszone jest dokładnie to, co było w pytaniu.
+  Plik zmieniony w trakcie pytania zostaje na miejscu.
+- Miejsca pominięte i pliki zmienione po wyszukiwaniu są stale widoczne przy
+  liczbach. Nieaktualna lista nie ogłasza już porządku.
+- Kopia, której nie da się odczytać w trakcie przenoszenia, nie przerywa już
+  pracy bez podania, ile plików trafiło do kosza.
+- Nowy test `duplicates`: ponad 3000 prawdziwych JPG i MP4, wyniki porównane
+  z osobnym liczeniem SHA-256, zmiany plików między wyszukiwaniem i koszem.
+  Po wszystkim każde zdjęcie i każdy film jest na dysku dokładnie raz.
+
+
 ## 0.21.0 — duplikaty od nowa
 
 - Zgłoszenie: wyszukiwanie duplikatów źle działa i błędnie pokazuje,

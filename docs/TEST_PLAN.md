@@ -209,6 +209,10 @@ które po wyświetleniu 1:1 muszą zachować kontrast, bez mieszania sąsiadów.
 - `material`: alfa szkła, jasna/ciemna paleta, niezmienny rozmiar stanów,
   timer klepsydry: start/koniec/ukrycie/minimalizacja/przywrócenie, 200 anulowań.
 - `interaction`: 100 szybkich otwarć; stan ładowania kończy się po wyniku i błędzie.
+- `duplicates`: ponad 3000 plików JPG i MP4 (`PRISM_DUPLICATES_SCALE=10`: ponad
+  30 000). Grupy, liczby i bajty zgodne z osobnym liczeniem SHA-256, osobno
+  zdjęcia i filmy; pliki podmienione, wydłużone i skasowane między
+  wyszukiwaniem i koszem; przerwanie w połowie; żadna zawartość nie ginie.
 - `browser`: cztery bezpośrednie sortowania, brak QMenu, bezpośrednie duplikaty.
 - `keyboard`: każdy przycisk paska i sortowania w łańcuchu Tab, kopiowanie,
   anulowanie, bezpieczne potwierdzenie przeniesienia do kosza.
