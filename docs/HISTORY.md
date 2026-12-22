@@ -3,6 +3,19 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## 0.22.1 — nowe okno wyboru nośnika USB
+
+- Wybór nośnika to teraz lista kart: ikona pendrive'a albo dysku, nazwa,
+  a pod nią rozmiar, system plików, urządzenie i model. Osobno widać, czy
+  nośnik jest już zamontowany. Pokazywane jest tylko to, co podaje system;
+  nośnik bez etykiety występuje pod nazwą modelu.
+- Wybiera kliknięcie albo strzałki, otwiera dwuklik, Enter lub „Otwórz”.
+- Tak samo wygląda wybór jednej z kilku kopii ulubionego zdjęcia.
+- Naprawione ucięte listy: okna pytań miały zadaną zbyt małą wysokość, więc
+  lista z przewijaniem kurczyła się do wąskiego paska. Dotyczyło to wyboru
+  nośnika i kopii oraz pytań z ponad 10 wierszami plików (kosz, nadpisanie).
+  Okno ma teraz wysokość swojej zawartości.
+
 ## 0.22.0 — dokładne dane o duplikatach
 
 - Nad listą duplikatów: ile ich jest, ile zajmują i w ilu grupach, a niżej

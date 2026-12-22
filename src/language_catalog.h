@@ -757,6 +757,12 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Pliki zmieniły się od wyszukiwania. Wyszukaj ponownie, aby zobaczyć prawdziwy stan."),QString::fromUtf8("Files changed since the search. Search again to see the real state.")},
     {QString::fromUtf8("Wszystkie znalezione duplikaty są już w koszu."),QString::fromUtf8("All duplicates found are in the Trash now.")},
     {QString::fromUtf8("Plik zmienił się w chwili przenoszenia. Jest w koszu i można go przywrócić."),QString::fromUtf8("The file changed while it was being moved. It is in the Trash and can be restored.")},
+    {QString::fromUtf8("Wybierz nośnik USB"),QString::fromUtf8("Choose a USB drive")},
+    {QString::fromUtf8("Zamontowany"),QString::fromUtf8("Mounted")},
+    {QString::fromUtf8("Niezamontowany"),QString::fromUtf8("Not mounted")},
+    {QString::fromUtf8("Zostanie zamontowany po wybraniu „Otwórz”."),QString::fromUtf8("It will be mounted when you choose “Open”.")},
+    {QString::fromUtf8("Enter lub dwuklik zatwierdza wybór."),QString::fromUtf8("Enter or double-click confirms the choice.")},
+    {QString::fromUtf8("&Wybierz"),QString::fromUtf8("&Choose")},
   };
   return data;
 }

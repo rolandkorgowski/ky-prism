@@ -750,5 +750,11 @@
   "Lista jest nieaktualna": "The list is out of date",
   "Pliki zmieniły się od wyszukiwania. Wyszukaj ponownie, aby zobaczyć prawdziwy stan.": "Files changed since the search. Search again to see the real state.",
   "Wszystkie znalezione duplikaty są już w koszu.": "All duplicates found are in the Trash now.",
-  "Plik zmienił się w chwili przenoszenia. Jest w koszu i można go przywrócić.": "The file changed while it was being moved. It is in the Trash and can be restored."
+  "Plik zmienił się w chwili przenoszenia. Jest w koszu i można go przywrócić.": "The file changed while it was being moved. It is in the Trash and can be restored.",
+  "Wybierz nośnik USB": "Choose a USB drive",
+  "Zamontowany": "Mounted",
+  "Niezamontowany": "Not mounted",
+  "Zostanie zamontowany po wybraniu „Otwórz”.": "It will be mounted when you choose “Open”.",
+  "Enter lub dwuklik zatwierdza wybór.": "Enter or double-click confirms the choice.",
+  "&Wybierz": "&Choose"
 }

@@ -455,6 +455,21 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-dialog-root .marked .prism-dup-badge { background-color: #d23c50; color: #ffffff; }
 .prism-dup check { border: 1.5px solid FG50; border-radius: 6px; min-width: 16px; min-height: 16px; background-image: none; background-color: transparent; color: transparent; transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out; }
 .prism-dup check:checked { border-color: #d23c50; background-color: #d23c50; color: #ffffff; }
+.prism-dialog-root list.prism-choices { background: none; }
+.prism-dialog-root list.prism-choices > row { all: unset; margin: 0 2px 8px 2px; padding: 11px 14px 11px 12px; border-radius: 12px; border: 1px solid EDGE; background-color: FG05; transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+.prism-dialog-root list.prism-choices > row:last-child { margin-bottom: 2px; }
+.prism-dialog-root list.prism-choices > row:hover { background-color: FG10; }
+.prism-dialog-root list.prism-choices > row:selected { border-color: ACCENT80; background-color: ACCENT22; }
+.prism-dialog-root list.prism-choices > row:focus-visible { outline: 2px solid ACCENT90; outline-offset: 0; }
+.prism-choice-icon { min-width: 42px; min-height: 42px; border-radius: 11px; background-color: FG06; }
+.prism-dialog-root .prism-choice-name { font-weight: 600; }
+.prism-dialog-root .prism-choice-detail { font-size: 0.88em; color: FG70; font-feature-settings: "tnum"; }
+.prism-dialog-root .prism-choice-state { font-size: 0.82em; font-weight: 600; padding: 3px 10px; border-radius: 99px; background-color: FG10; }
+.prism-dialog-root .prism-choice-state.dim { font-weight: 400; color: FG60; background-color: FG05; }
+.prism-choice-mark { min-width: 18px; min-height: 18px; border-radius: 9px; box-shadow: inset 0 0 0 2px RING; transition: background-color 140ms ease-out, box-shadow 140ms ease-out; }
+.prism-choice-mark > box { min-width: 8px; min-height: 8px; border-radius: 4px; transition: background-color 140ms ease-out; }
+row:selected .prism-choice-mark { background-color: ACCENT; box-shadow: inset 0 0 0 2px ACCENT; }
+row:selected .prism-choice-mark > box { background-color: ONACCENT; }
 .prism-thumbname { font-size: 0.9em; }
 .prism-thumbmeta { font-size: 0.8em; color: FG60; }
 
@@ -498,6 +513,8 @@ tooltip, tooltip label { color: FG; }
       {"GLASS", css(bg, a)},
       {"SOLID", css(bg, solid)},
       {"TIP", css(mix(bg, fg, 0.06), 0.97)},
+      // Opaque: a translucent ring shows its seams on a 125 % screen.
+      {"RING", mix(bg, fg, 0.5).name()},
       {"RAISED70", css(raised, 0.70)},
       {"RAISED55", css(raised, 0.55)},
       {"RAISED30", css(raised, 0.30)},

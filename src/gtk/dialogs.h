@@ -1,13 +1,17 @@
 #pragma once
 #include "gtkbase.h"
+#include <QList>
 #include <QStringList>
 #include <functional>
 #include <memory>
 
 class Favorites;
+struct UsbEntry;
 
 namespace Dialogs {
 // Frameless glass dialog window with a draggable header and a close button.
+// A height of -1 follows the content; any other number, however small, makes
+// GTK squeeze scrolled content down to its minimum.
 struct Shell {
   GtkWindow *window = nullptr;
   GtkWidget *root = nullptr, *header = nullptr, *body = nullptr,
@@ -23,9 +27,18 @@ void message(GtkWindow *parent, const QString &title, const QString &text,
              const QString &detail, const QStringList &buttons,
              int defaultButton, int cancelButton,
              std::function<void(int)> done);
-// Modal single choice; -1 when cancelled.
-void chooseItem(GtkWindow *parent, const QString &title, const QString &label,
-                const QStringList &items, std::function<void(int)> done);
+// Modal choice of one row; -1 when cancelled. Name and detail are shown
+// verbatim, the state and its tip through the catalogue; a state that needs a
+// tip is drawn dimmed.
+struct Choice {
+  QString icon, name, detail, state, stateTip;
+};
+void choose(GtkWindow *parent, const QString &title, const QString &text,
+            const QList<Choice> &choices, const QString &button,
+            std::function<void(int)> done);
+// The same for the attached drives.
+void chooseDrive(GtkWindow *parent, const QList<UsbEntry> &drives,
+                 std::function<void(int)> done);
 // System (portal) choosers; empty string when cancelled.
 void chooseFolder(GtkWindow *parent, const QString &title,
                   const QString &initial, std::function<void(QString)> done);

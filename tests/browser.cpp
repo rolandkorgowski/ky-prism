@@ -245,6 +245,22 @@ int main(int argc, char **argv) {
               usb.last().mount.isEmpty(),
           "USB filtering/mount detection");
     check(usbEntries("not json").isEmpty(), "malformed USB input");
+    // The model stands at the drive, the size may be a number or a text.
+    usb = usbEntries(
+        R"({"blockdevices":[{"name":"/dev/sda","tran":"usb","rm":false,"fstype":null,"size":2000398934016,"model":"DYSK  ABC ","children":[{"name":"/dev/sda1","fstype":"ext4","size":2000397795328,"model":null,"label":"Kopie\nzdjęć","mountpoints":[]},{"name":"/dev/sda2","fstype":"exfat","size":"1048576","label":null}]},{"name":"/dev/sdb","tran":"usb","rm":true,"fstype":"vfat","size":null,"model":null,"label":null,"mountpoints":["/media/karta"]},{"name":"/dev/sdc","tran":"usb","rm":true,"fstype":null,"size":0,"model":"CZYTNIK"},{"name":"/dev/sdd1","tran":"sata","rm":false,"fstype":"ext4","size":5,"model":"WEWN"}]})");
+    check(usb.size() == 3, "only drives with a file system");
+    check(usb.at(0).size == 2000397795328LL && usb.at(0).filesystem == "ext4" &&
+              usb.at(0).model == "DYSK ABC" && !usb.at(0).removable &&
+              usbName(usb.at(0)) == "Kopie zdjęć",
+          "size, file system and model of a partition");
+    check(usb.at(1).size == 1048576 && usbName(usb.at(1)) == "DYSK ABC",
+          "a drive without a label goes by its model");
+    check(usb.at(2).size == 0 && usb.at(2).removable && usbName(usb.at(2)).isEmpty() &&
+              usb.at(2).mount == "/media/karta",
+          "unknown details stay empty");
+    check(usbListArguments().contains("--bytes") &&
+              usbListArguments().last().endsWith("LABEL,SIZE,MODEL"),
+          "exact sizes are asked for");
     if (qEnvironmentVariableIsSet("PRISM_BROWSER_SNAPSHOT")) {
       w.open(first);
       w.showComparison(second);

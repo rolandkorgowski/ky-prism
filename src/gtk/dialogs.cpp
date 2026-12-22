@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -171,30 +172,36 @@ Shell shell(GtkWindow *parent, const QString &title, const QString &eyebrow,
   return s;
 }
 
+namespace {
+// The dialog gives one answer, once, and goes away. Dismissed by its owner
+// (dismissAll) it goes away without one.
+std::function<void(int)> oneAnswer(GtkWindow *parent, GtkWindow *window,
+                                   std::function<void(int)> done) {
+  auto finished = std::make_shared<bool>(false);
+  auto id = std::make_shared<quint64>(0);
+  auto leave = [window, finished, id] {
+    if (*finished)
+      return false;
+    *finished = true;
+    removeTransient(*id);
+    destroyLater(window);
+    return true;
+  };
+  *id = addTransient(parent, [leave] { leave(); });
+  return [leave, done = std::move(done)](int index) {
+    if (leave() && done)
+      done(index);
+  };
+}
+} // namespace
+
 void message(GtkWindow *parent, const QString &title, const QString &text,
              const QString &detail, const QStringList &buttons,
              int defaultButton, int cancelButton,
              std::function<void(int)> done) {
-  auto s = shell(parent, title, {}, {}, 480, 10, true);
-  auto finished = std::make_shared<bool>(false);
-  auto id = std::make_shared<quint64>(0);
+  auto s = shell(parent, title, {}, {}, 480, -1, true);
   auto *window = s.window;
-  auto finish = [window, finished, done, id](int index) {
-    if (*finished)
-      return;
-    *finished = true;
-    removeTransient(*id);
-    destroyLater(window);
-    if (done)
-      done(index);
-  };
-  *id = addTransient(parent, [window, finished, id] {
-    if (*finished)
-      return;
-    *finished = true;
-    removeTransient(*id);
-    destroyLater(window);
-  });
+  auto finish = oneAnswer(parent, window, std::move(done));
   *s.close = [finish, cancelButton] { finish(cancelButton); };
   gtk_box_append(GTK_BOX(s.body), wrapped(text));
   if (!detail.isEmpty()) {
@@ -234,66 +241,140 @@ void message(GtkWindow *parent, const QString &title, const QString &text,
   gtk_window_present(window);
 }
 
-void chooseItem(GtkWindow *parent, const QString &title, const QString &label,
-                const QStringList &items, std::function<void(int)> done) {
-  auto s = shell(parent, title, {}, {}, 520, 10, true);
-  auto finished = std::make_shared<bool>(false);
-  auto chosen = std::make_shared<int>(0);
-  auto id = std::make_shared<quint64>(0);
-  auto *window = s.window;
-  auto finish = [window, finished, done, id](int index) {
-    if (*finished)
-      return;
-    *finished = true;
-    removeTransient(*id);
-    destroyLater(window);
-    if (done)
-      done(index);
-  };
-  *id = addTransient(parent, [window, finished, id] {
-    if (*finished)
-      return;
-    *finished = true;
-    removeTransient(*id);
-    destroyLater(window);
-  });
-  *s.close = [finish] { finish(-1); };
-  gtk_box_append(GTK_BOX(s.body), wrapped(label));
-  auto *list = Gx::vbox(4);
-  GtkWidget *group = nullptr;
-  for (int i = 0; i < items.size(); ++i) {
-    auto *radio = gtk_check_button_new_with_label(Gx::u8(items.at(i)).constData());
-    if (group)
-      gtk_check_button_set_group(GTK_CHECK_BUTTON(radio),
-                                 GTK_CHECK_BUTTON(group));
-    else
-      group = radio;
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(radio), i == 0);
-    Gx::on(radio, "toggled", [radio, chosen, i] {
-      if (gtk_check_button_get_active(GTK_CHECK_BUTTON(radio)))
-        *chosen = i;
-    });
-    gtk_box_append(GTK_BOX(list), radio);
+namespace {
+GtkWidget *oneLine(const QString &verbatim, const char *cssClass,
+                   PangoEllipsizeMode mode) {
+  auto *label = Ui::label({}, cssClass);
+  Ui::literal(label, verbatim);
+  gtk_label_set_single_line_mode(GTK_LABEL(label), TRUE);
+  gtk_label_set_ellipsize(GTK_LABEL(label), mode);
+  return label;
+}
+GtkWidget *choiceRow(const Choice &choice) {
+  auto *line = Gx::hbox(12);
+  auto *tile = Gx::hbox();
+  Gx::addClass(tile, "prism-choice-icon");
+  gtk_widget_set_valign(tile, GTK_ALIGN_CENTER);
+  auto *icon = Icons::create(choice.icon, 24);
+  gtk_widget_set_hexpand(icon, TRUE);
+  gtk_widget_set_halign(icon, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
+  // The icon fills the tile, the tile does not grow: names start in one line.
+  gtk_widget_set_hexpand(tile, FALSE);
+  gtk_box_append(GTK_BOX(tile), icon);
+  gtk_box_append(GTK_BOX(line), tile);
+  auto *texts = Gx::vbox(2);
+  gtk_widget_set_hexpand(texts, TRUE);
+  gtk_widget_set_valign(texts, GTK_ALIGN_CENTER);
+  gtk_box_append(GTK_BOX(texts),
+                 oneLine(choice.name, "prism-choice-name", PANGO_ELLIPSIZE_END));
+  // The middle of a long path says the least.
+  auto *detail =
+      oneLine(choice.detail, "prism-choice-detail", PANGO_ELLIPSIZE_MIDDLE);
+  gtk_widget_set_tooltip_text(detail, Gx::u8(choice.detail).constData());
+  gtk_box_append(GTK_BOX(texts), detail);
+  gtk_box_append(GTK_BOX(line), texts);
+  if (!choice.state.isEmpty()) {
+    auto *state = Ui::label(choice.state, "prism-choice-state");
+    Gx::setClass(state, "dim", !choice.stateTip.isEmpty());
+    if (!choice.stateTip.isEmpty())
+      Ui::tip(state, choice.stateTip);
+    gtk_widget_set_valign(state, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(line), state);
   }
+  auto *mark = Gx::hbox();
+  Gx::addClass(mark, "prism-choice-mark");
+  gtk_widget_set_valign(mark, GTK_ALIGN_CENTER);
+  gtk_widget_set_hexpand(mark, FALSE);
+  auto *dot = Gx::hbox();
+  gtk_widget_set_hexpand(dot, TRUE);
+  gtk_widget_set_halign(dot, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(dot, GTK_ALIGN_CENTER);
+  gtk_box_append(GTK_BOX(mark), dot);
+  gtk_box_append(GTK_BOX(line), mark);
+  auto *row = gtk_list_box_row_new();
+  gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), line);
+  return row;
+}
+} // namespace
+void choose(GtkWindow *parent, const QString &title, const QString &text,
+            const QList<Choice> &choices, const QString &button,
+            std::function<void(int)> done) {
+  auto s = shell(parent, title, "BIBLIOTEKA", title, 560, -1, true);
+  auto *window = s.window;
+  auto finish = oneAnswer(parent, window, std::move(done));
+  *s.close = [finish] { finish(-1); };
+  if (!text.isEmpty())
+    gtk_box_append(GTK_BOX(s.body), wrapped(text));
+  auto *list = gtk_list_box_new();
+  Gx::addClass(list, "prism-choices");
+  Ui::accessible(list, title);
+  // One of the rows is always chosen; a double click or Enter confirms it.
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_BROWSE);
+  gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(list), FALSE);
+  for (const auto &choice : choices)
+    gtk_list_box_append(GTK_LIST_BOX(list), choiceRow(choice));
+  auto *first = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0);
+  gtk_list_box_select_row(GTK_LIST_BOX(list), first);
+  auto accept = [list, finish] {
+    if (auto *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(list)))
+      finish(gtk_list_box_row_get_index(row));
+  };
+  Gx::on(list, "row-activated", accept);
   auto *scroll = gtk_scrolled_window_new();
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
                                  GTK_POLICY_AUTOMATIC);
   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll),
                                                    TRUE);
-  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 320);
+  // Half of a further row shows that the list goes on.
+  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 350);
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
   gtk_box_append(GTK_BOX(s.body), scroll);
   auto *row = actionRow();
-  gtk_box_append(GTK_BOX(row), spacer());
+  auto *hint = wrapped("Enter lub dwuklik zatwierdza wybór.", "prism-dim");
+  gtk_widget_set_hexpand(hint, TRUE);
+  gtk_box_append(GTK_BOX(row), hint);
   gtk_box_append(GTK_BOX(row),
                  Ui::button({}, "&Anuluj", {}, [finish] { finish(-1); }));
-  auto *accept =
-      Ui::button({}, "&Otwórz", {}, [finish, chosen] { finish(*chosen); });
-  Gx::addClass(accept, "suggested");
-  gtk_box_append(GTK_BOX(row), accept);
-  gtk_window_set_default_widget(window, accept);
+  auto *confirm = Ui::button({}, button, {}, accept);
+  Gx::addClass(confirm, "suggested");
+  gtk_box_append(GTK_BOX(row), confirm);
+  gtk_window_set_default_widget(window, confirm);
   gtk_box_append(GTK_BOX(s.body), row);
+  // Focus taken by the row itself: the arrows then go on from this row.
+  if (first)
+    gtk_widget_grab_focus(GTK_WIDGET(first));
   gtk_window_present(window);
+}
+// "1.8 TiB • ext4 • /dev/sdb1 • model": what the system says, nothing guessed.
+Choice driveChoice(const UsbEntry &drive) {
+  const QString name = usbName(drive), &fs = drive.filesystem;
+  QStringList detail;
+  if (drive.size > 0)
+    detail << QLocale().formattedDataSize(drive.size, 1);
+  if (!fs.isEmpty())
+    detail << (fs == "vfat"    ? QString("FAT")
+               : fs == "exfat" ? QString("exFAT")
+               : fs == "ntfs"  ? QString("NTFS")
+                               : fs);
+  detail << drive.device;
+  if (!drive.model.isEmpty() && drive.model != name)
+    detail << drive.model;
+  Choice choice;
+  choice.icon = drive.removable ? "openUsb" : "disk";
+  choice.name = name.isEmpty() ? Ui::tr("Nośnik USB") : name;
+  choice.detail = detail.join(" • ");
+  choice.state = drive.mount.isEmpty() ? "Niezamontowany" : "Zamontowany";
+  if (drive.mount.isEmpty())
+    choice.stateTip = "Zostanie zamontowany po wybraniu „Otwórz”.";
+  return choice;
+}
+void chooseDrive(GtkWindow *parent, const QList<UsbEntry> &drives,
+                 std::function<void(int)> done) {
+  QList<Choice> choices;
+  for (const auto &drive : drives)
+    choices << driveChoice(drive);
+  choose(parent, "Wybierz nośnik USB", {}, choices, "&Otwórz", std::move(done));
 }
 
 namespace {
@@ -1077,11 +1158,16 @@ FavoritesDialog::FavoritesDialog(Favorites *controller, GtkWindow *parent)
           impl->favorites->relocate(id, matches.first());
           return;
         }
-        Dialogs::chooseItem(
+        QList<Dialogs::Choice> copies;
+        for (const auto &path : matches) {
+          const QFileInfo file(path);
+          copies << Dialogs::Choice{"openPhoto", file.fileName(), file.path(), {}, {}};
+        }
+        Dialogs::choose(
             impl->s.window, "Zgodne kopie zdjęcia",
             limited ? "Znaleziono do 20 kopii. Wybierz ścieżkę:"
                     : "Wybierz ścieżkę:",
-            matches, [impl, id, matches, alive = impl->alive.flag](int index) {
+            copies, "&Wybierz", [impl, id, matches, alive = impl->alive.flag](int index) {
               if (*alive && index >= 0 && index < matches.size())
                 impl->favorites->relocate(id, matches.at(index));
             });
@@ -1464,17 +1550,10 @@ struct UsbAccess::Impl : QObject {
       mount(rows.first());
       return;
     }
-    QStringList names;
-    for (const auto &r : rows)
-      names.append(
-          (r.label.isEmpty() ? Ui::tr("Nośnik USB") : r.label) + " · " +
-          r.device);
-    Dialogs::chooseItem(window, "Wybierz pendrive", "Dostępne nośniki USB",
-                        names, [this, rows, alive = alive.flag](int index) {
-                          if (*alive && index >= 0 && index < rows.size() &&
-                              !stopped)
-                            mount(rows.at(index));
-                        });
+    Dialogs::chooseDrive(window, rows, [this, rows, alive = alive.flag](int index) {
+      if (*alive && index >= 0 && index < rows.size() && !stopped)
+        mount(rows.at(index));
+    });
   }
 };
 UsbAccess::UsbAccess(GtkWindow *parent) : d(new Impl) {
@@ -1513,7 +1592,6 @@ void UsbAccess::open() {
   if (d->stopped || d->process.state() != QProcess::NotRunning)
     return;
   d->mounting = false;
-  d->process.start("lsblk", {"--json", "--paths", "--output",
-                             "NAME,TYPE,TRAN,RM,FSTYPE,MOUNTPOINTS,LABEL"});
+  d->process.start("lsblk", usbListArguments());
   d->timeout.start();
 }

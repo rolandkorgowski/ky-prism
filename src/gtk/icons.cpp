@@ -331,6 +331,15 @@ void draw(cairo_t *cr, const QString &name, double x, double y, double size,
     p.line(14, 4, 14, 6);
     p.line(10, 13, 14, 13);
     p.line(12, 13, 12, 18);
+  } else if (name == "disk") {
+    p.setBrush(soft);
+    p.roundedRect(2.5, 5, 19, 14, 3);
+    p.noBrush();
+    p.line(2.5, 13.5, 21.5, 13.5);
+    p.line(6, 16.2, 11, 16.2);
+    p.noPen();
+    p.setBrush(ink);
+    p.circle(17.8, 16.2, 1.1);
   } else if (name == "comparePhotos") {
     p.roundedRect(2, 4, 20, 16, 3);
     p.line(12, 4, 12, 20);

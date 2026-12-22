@@ -209,6 +209,10 @@ które po wyświetleniu 1:1 muszą zachować kontrast, bez mieszania sąsiadów.
 - `material`: alfa szkła, jasna/ciemna paleta, niezmienny rozmiar stanów,
   timer klepsydry: start/koniec/ukrycie/minimalizacja/przywrócenie, 200 anulowań.
 - `interaction`: 100 szybkich otwarć; stan ładowania kończy się po wyniku i błędzie.
+- `browser`: dane o nośnikach z `lsblk` (rozmiar jako liczba i jako tekst, model
+  z całego dysku, brakujące pola). `gtk_ui`: wybór nośnika — całe wiersze na
+  ekranie, strzałki, Enter, dwuklik, Esc, 40 nośników, bardzo długa nazwa oraz
+  droga od Ctrl+U do katalogu z podstawionym `lsblk`. Test niczego nie montuje.
 - `duplicates`: ponad 3000 plików JPG i MP4 (`PRISM_DUPLICATES_SCALE=10`: ponad
   30 000). Grupy, liczby i bajty zgodne z osobnym liczeniem SHA-256, osobno
   zdjęcia i filmy; pliki podmienione, wydłużone i skasowane między

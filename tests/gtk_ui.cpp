@@ -20,6 +20,7 @@
 #include "print_layout.h"
 #include "settings.h"
 #include "theme.h"
+#include "usb_entries.h"
 #include "video_player.h"
 #include "video_source.h"
 #include "video_view.h"
@@ -31,6 +32,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLibraryInfo>
+#include <QLocale>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStorageInfo>
@@ -2226,13 +2228,198 @@ void scenario(const QString &photos, const QString &config,
     waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "long question");
     pump(300);
     auto *asked = dialogOf(gtkWindow);
-    check(findType(content(asked), GTK_TYPE_SCROLLED_WINDOW) &&
-              gtk_widget_get_height(content(asked)) < 600,
+    auto *listed = findType(content(asked), GTK_TYPE_SCROLLED_WINDOW);
+    check(listed && gtk_widget_get_height(content(asked)) < 600,
           "a long list scrolls");
+    check(gtk_widget_get_height(listed) >= 240, "a long list has room to be read");
     shot(content(asked), "15h-long-question");
     check(press(asked, "Anuluj"), "cancel the long question");
     waitFor([&] { return !dialogOf(gtkWindow); }, "long question closed");
     check(answer == 0, "cancelled");
+  }
+  // Attached drives: whole rows in the window, chosen by mouse and keys.
+  {
+    auto drive = [](const QString &device, const QString &label,
+                    const QString &mount, const QString &fs, qint64 size,
+                    const QString &model, bool removable) {
+      UsbEntry entry;
+      entry.device = device;
+      entry.label = label;
+      entry.mount = mount;
+      entry.filesystem = fs;
+      entry.size = size;
+      entry.model = model;
+      entry.removable = removable;
+      return entry;
+    };
+    int answer = -2, answers = 0;
+    auto ask = [&](const QList<UsbEntry> &drives) {
+      answer = -2;
+      Dialogs::chooseDrive(gtkWindow, drives, [&](int index) {
+        answer = index;
+        ++answers;
+      });
+      waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "drives window");
+      pump(300);
+      return dialogOf(gtkWindow);
+    };
+    auto gone = [&] {
+      waitFor([&] { return !dialogOf(gtkWindow); }, "drives window closed");
+    };
+    auto listOf = [&](GtkWindow *asked) {
+      return GTK_LIST_BOX(findType(content(asked), GTK_TYPE_LIST_BOX));
+    };
+    // Rows that are on screen from their top to their bottom.
+    auto wholeRows = [&](GtkWindow *asked) {
+      auto *view = findType(content(asked), GTK_TYPE_SCROLLED_WINDOW);
+      int whole = 0;
+      for (int i = 0; auto *row = gtk_list_box_get_row_at_index(listOf(asked), i); ++i) {
+        graphene_rect_t b;
+        if (gtk_widget_compute_bounds(GTK_WIDGET(row), view, &b) &&
+            b.size.height > 40 && b.origin.y >= -1 &&
+            b.origin.y + b.size.height <= float(gtk_widget_get_height(view)) + 1)
+          ++whole;
+      }
+      return whole;
+    };
+    // Icons in equal squares, names and marks each in one straight column.
+    auto straight = [&](GtkWindow *asked) {
+      const auto columns = [&](const char *name) {
+        QList<GtkWidget *> found;
+        withClass(content(asked), name, found);
+        QList<graphene_rect_t> all;
+        for (auto *widget : found) {
+          graphene_rect_t b;
+          if (gtk_widget_compute_bounds(widget, content(asked), &b))
+            all << b;
+        }
+        return all;
+      };
+      const auto icons = columns("prism-choice-icon"),
+                 names = columns("prism-choice-name"),
+                 marks = columns("prism-choice-mark");
+      if (icons.size() < 2 || names.size() != icons.size() ||
+          marks.size() != icons.size())
+        return false;
+      auto same = [](float a, float b) { return std::abs(a - b) < 0.5f; };
+      for (int i = 0; i < icons.size(); ++i)
+        if (!same(icons[i].size.width, icons[i].size.height) ||
+            !same(icons[i].size.width, icons[0].size.width) ||
+            !same(names[i].origin.x, names[0].origin.x) ||
+            !same(marks[i].origin.x, marks[0].origin.x) ||
+            !same(marks[i].size.width, marks[i].size.height))
+          return false;
+      return true;
+    };
+    auto chosenRow = [&](GtkWindow *asked) {
+      auto *row = gtk_list_box_get_selected_row(listOf(asked));
+      return row ? gtk_list_box_row_get_index(row) : -1;
+    };
+    const QList<UsbEntry> three{
+        drive("/dev/sda1", "Kopie zdjęć", {}, "ext4", 2000397795328LL,
+              "DYSK ABC 2000", false),
+        drive("/dev/sdb1", {}, "/media/karta", "vfat", 32010928128LL,
+              "Karta SD", true),
+        drive("/dev/sdc1", {}, {}, "exfat", 0, {}, true)};
+    auto *asked = ask(three);
+    const QString texts = textOf(content(asked));
+    check(wholeRows(asked) == 3 && chosenRow(asked) == 0, "every drive fits whole");
+    check(straight(asked), "drives stand in straight columns");
+    check(texts.contains("Kopie zdjęć\n" + QLocale().formattedDataSize(2000397795328LL, 1) +
+                         " • ext4 • /dev/sda1 • DYSK ABC 2000\nNiezamontowany") &&
+              texts.contains("Karta SD\n" + QLocale().formattedDataSize(32010928128LL, 1) +
+                             " • FAT • /dev/sdb1\nZamontowany") &&
+              texts.contains("Nośnik USB\nexFAT • /dev/sdc1\nNiezamontowany"),
+          "what is known about each drive, nothing more");
+    shot(content(asked), "15i-usb-drives");
+    // Down once, then Enter: the second drive.
+    check(boundKey(GTK_WIDGET(listOf(asked)), GDK_KEY_Down) && chosenRow(asked) == 1,
+          "the down arrow chooses the next drive");
+    shot(content(asked), "15j-usb-second");
+    check(windowKey(asked, GDK_KEY_Return), "Enter in the drives window");
+    gone();
+    check(answer == 1 && answers == 1, "Enter opens the chosen drive");
+    asked = ask(three);
+    check(gtk_widget_activate(GTK_WIDGET(gtk_list_box_get_row_at_index(listOf(asked), 2))),
+          "a double click activates a row");
+    gone();
+    check(answer == 2 && answers == 2, "a double click opens that drive");
+    asked = ask(three);
+    check(press(asked, "Otwórz"), "the open button");
+    gone();
+    check(answer == 0 && answers == 3, "the button opens the first drive");
+    asked = ask(three);
+    check(keyShortcut(GTK_WIDGET(asked), GDK_KEY_Escape, true), "Escape");
+    gone();
+    check(answer == -1 && answers == 4, "Escape opens nothing");
+    ask(three);
+    Dialogs::dismissAll(gtkWindow);
+    gone();
+    check(answers == 4, "a dismissed window gives no answer");
+    // Many drives and an endless name: the window keeps its size.
+    QList<UsbEntry> many;
+    for (int i = 0; i < 40; ++i)
+      many << drive(QString("/dev/sd%1").arg(i + 1), i ? QString("Nośnik %1").arg(i)
+                                                      : QString(300, 'W'),
+                    {}, "ext4", 1 << 30, {}, true);
+    asked = ask(many);
+    const int height = gtk_widget_get_height(content(asked)),
+              width = gtk_widget_get_width(content(asked));
+    check(height < 620 && width < 700 && wholeRows(asked) >= 4, "many drives scroll");
+    check(straight(asked), "a long name does not push the columns");
+    shot(content(asked), "15k-usb-many");
+    check(press(asked, "Anuluj"), "cancel the drives window");
+    gone();
+    check(answer == -1 && answers == 5, "cancelled");
+    // The same window for the copies of a favourite photo.
+    Dialogs::choose(gtkWindow, "Zgodne kopie zdjęcia", "Wybierz ścieżkę:",
+                    {{"openPhoto", "plaża.jpg", "/zdjęcia/Wakacje", {}, {}},
+                     {"openPhoto", "plaża (1).jpg",
+                      "/zdjęcia/" + QString("bardzo długa nazwa/").repeated(12), {}, {}}},
+                    "&Wybierz", [&](int index) { answer = index; });
+    waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "copies window");
+    pump(300);
+    asked = dialogOf(gtkWindow);
+    check(wholeRows(asked) == 2 && straight(asked) &&
+              gtk_widget_get_width(content(asked)) < 700,
+          "both copies fit whole");
+    shot(content(asked), "15l-copies");
+    check(press(asked, "Wybierz"), "choose a copy");
+    gone();
+    check(answer == 0, "the first copy");
+  }
+  // From Ctrl+U to the folder of the drive, with a stand-in for lsblk. The
+  // chosen drive is mounted already: nothing is mounted by this test.
+  {
+    const QString before = window.currentDirectory(), tools = work + "/narzedzia",
+                  mounted = work + "/nosnik";
+    check(QDir().mkpath(tools) && QDir().mkpath(mounted), "USB fixture");
+    QFile script(tools + "/lsblk");
+    check(script.open(QIODevice::WriteOnly), "USB fixture");
+    script.write(("#!/bin/sh\ncat <<'KONIEC'\n"
+                  "{\"blockdevices\":[{\"name\":\"/dev/prism-test1\",\"rm\":true,"
+                  "\"fstype\":\"ext4\",\"label\":\"Pierwszy\",\"mountpoints\":[]},"
+                  "{\"name\":\"/dev/prism-test2\",\"rm\":true,\"fstype\":\"ext4\","
+                  "\"label\":\"Drugi\",\"mountpoints\":[\"" +
+                  mounted + "\"]}]}\nKONIEC\n")
+                     .toUtf8());
+    script.close();
+    script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    const QByteArray path = qgetenv("PATH");
+    qputenv("PATH", tools.toUtf8() + ":" + path);
+    check(window.trigger("usb"), "USB action");
+    waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "drives found");
+    pump(150);
+    auto *asked = dialogOf(gtkWindow);
+    check(textOf(content(asked)).contains("Drugi") &&
+              boundKey(findType(content(asked), GTK_TYPE_LIST_BOX), GDK_KEY_Down) &&
+              press(asked, "Otwórz"),
+          "the second drive");
+    waitFor([&] { return window.currentDirectory() == mounted; },
+            "the folder of the drive");
+    qputenv("PATH", path);
+    window.browse(before);
+    waitFor([&] { return window.currentDirectory() == before; }, "back again");
   }
   // From the main window: a photo that went to the trash leaves the view.
   {

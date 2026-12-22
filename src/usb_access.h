@@ -110,8 +110,7 @@ public:
     if (process.state() != QProcess::NotRunning)
       return;
     mounting = false;
-    process.start("lsblk", {"--json", "--paths", "--output",
-                            "NAME,TYPE,TRAN,RM,FSTYPE,MOUNTPOINTS,LABEL"});
+    process.start("lsblk", usbListArguments());
     timeout.start();
   }
 Q_SIGNALS:

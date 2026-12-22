@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.22.0 LANGUAGES CXX)
+project(KyPrism VERSION 0.22.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # C++20 as this program uses it: GCC 11, Clang 16. An older one would end in
