@@ -1,15 +1,21 @@
 // Toolkit-independent copy / duplicate / trash operations (QtCore only).
 #include "file_ops_core.h"
+#include "media_types.h"
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMap>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTemporaryFile>
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -20,6 +26,7 @@
 #endif
 #include <stdexcept>
 #include <sys/stat.h>
+#include <tuple>
 #include <unistd.h>
 namespace {
 void fail(const QString &s) { throw std::runtime_error(s.toStdString()); }
@@ -408,123 +415,317 @@ CopyReport FileOps::copyItems(const QList<CopyItem> &items, bool overwrite,
     progress(total, total);
   return report;
 }
+namespace {
+// Folders with deleted files or with thumbnails made by other programs. Those
+// of Linux begin with a dot and are left out as hidden ones.
+bool skippedFolder(const QString &name) {
+  static const QSet<QString> names{"$recycle.bin", "recycler", "recycled",
+                                   "#recycle", "@eadir", "lost+found",
+                                   "system volume information"};
+  return names.contains(name.toLower());
+}
+// "IMG_1 (1).jpg", "kopia-IMG_1.jpg", "IMG_1 — kopia.jpg", "IMG_1 copy 2.jpg"
+bool copyName(const QString &path) {
+  static const QRegularExpression copy(
+      "(\\(\\d+\\)|\\((kopia|copy)[^)]*\\)|[-_ \u2014\u2013](kopia|copy)[-_ ]?\\d*)$"
+      "|^(kopia|copy of|copy)[-_ ]",
+      QRegularExpression::CaseInsensitiveOption |
+          QRegularExpression::UseUnicodePropertiesOption);
+  return copy.match(QFileInfo(path).completeBaseName()).hasMatch();
+}
+struct Candidate {
+  QString path;
+  qint64 modified = 0;
+};
+// The first and the last bytes: enough to tell nearly all different files of
+// one size apart, without reading them whole.
+QByteArray sample(const QString &path, qint64 size) {
+  constexpr qint64 part = 16 * 1024;
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+    return {};
+  QByteArray bytes = file.read(std::min(size, part));
+  if (size > part) {
+    const qint64 rest = std::min(size - part, part);
+    if (!file.seek(size - rest))
+      return {};
+    bytes += file.read(rest);
+  }
+  if (bytes.size() != std::min(size, 2 * part))
+    return {};
+  return QCryptographicHash::hash(bytes, QCryptographicHash::Md5);
+}
+} // namespace
+DuplicateScan
+FileOps::findDuplicates(const QString &root,
+                        const std::shared_ptr<std::atomic_bool> &token,
+                        const Progress &progress) {
+  if (!QFileInfo(root).isDir() || QFileInfo(root).isSymLink())
+    fail("Wskaż zwykły katalog do przeszukania.");
+  if (!QFileInfo(root).isReadable() || !QFileInfo(root).isExecutable())
+    fail("Brak dostępu do: " + root);
+  DuplicateScan scan;
+  QElapsedTimer clock;
+  clock.start();
+  // 1. Same size. The list alone is read here, no file is opened.
+  QHash<qint64, QList<Candidate>> sizes;
+  QStringList folders{QDir::cleanPath(QFileInfo(root).absoluteFilePath())};
+  qint64 entries = 0;
+  while (!folders.isEmpty()) {
+    QDirIterator it(folders.takeLast(), QDir::Files | QDir::Dirs |
+                                            QDir::NoDotAndDotDot |
+                                            QDir::NoSymLinks);
+    while (it.hasNext()) {
+      checkCancel(token);
+      const QString path = it.next();
+      const auto info = it.fileInfo();
+      ++entries;
+      if (progress && clock.elapsed() >= 100) {
+        progress(entries, -1);
+        clock.restart();
+      }
+      if (info.isDir()) {
+        if (skippedFolder(info.fileName()))
+          continue;
+        if (info.isReadable() && info.isExecutable())
+          folders.append(path);
+        else
+          ++scan.unreadable;
+        continue;
+      }
+      if (!info.isFile() || !MediaTypes::isMedia(path) || info.size() <= 0)
+        continue;
+      if (!info.isReadable()) {
+        ++scan.unreadable;
+        continue;
+      }
+      if (++scan.files > 500000)
+        fail("Limit 500 000 zdjęć i filmów. Wybierz mniejszy katalog.");
+      sizes[info.size()].append(
+          {path, info.lastModified().toMSecsSinceEpoch()});
+    }
+  }
+  // 2. One name of each file, and the same beginning and end.
+  struct Alike {
+    qint64 size;
+    QList<Candidate> files;
+  };
+  QList<Alike> alike;
+  qint64 total = 0;
+  for (auto size = sizes.cbegin(); size != sizes.cend(); ++size) {
+    if (size.value().size() < 2)
+      continue;
+    QSet<QPair<quint64, quint64>> seen;
+    QHash<QByteArray, QList<Candidate>> samples;
+    for (const auto &file : size.value()) {
+      checkCancel(token);
+      struct stat st{};
+      if (lstat(QFile::encodeName(file.path).constData(), &st) ||
+          !S_ISREG(st.st_mode) || st.st_size != size.key()) {
+        ++scan.changed;
+        continue;
+      }
+      const QPair<quint64, quint64> identity(st.st_dev, st.st_ino);
+      if (seen.contains(identity))
+        continue;
+      seen.insert(identity);
+      const auto bytes = sample(file.path, size.key());
+      if (bytes.isEmpty())
+        ++scan.unreadable;
+      else
+        samples[bytes].append(file);
+      if (progress && clock.elapsed() >= 100) {
+        progress(entries, -1);
+        clock.restart();
+      }
+    }
+    for (const auto &files : std::as_const(samples))
+      if (files.size() > 1) {
+        alike.append({size.key(), files});
+        total += size.key() * files.size();
+      }
+  }
+  // 3. The whole content.
+  qint64 done = 0;
+  for (const auto &[size, files] : std::as_const(alike)) {
+    QHash<QString, QList<Candidate>> contents;
+    for (const auto &file : files) {
+      checkCancel(token);
+      try {
+        qint64 read = 0;
+        const auto md5 = FavoriteStore::hash(
+            file.path, token,
+            [&](qint64 n, qint64) {
+              if (progress && clock.elapsed() >= 100) {
+                progress(done + n, total);
+                clock.restart();
+              }
+            },
+            &read);
+        if (read == size)
+          contents[md5].append(file);
+        else
+          ++scan.changed;
+      } catch (const std::exception &) {
+        checkCancel(token);
+        ++(QFileInfo(file.path).isReadable() ? scan.changed : scan.unreadable);
+      }
+      done += size;
+    }
+    for (auto same = contents.begin(); same != contents.end(); ++same) {
+      auto &copies = same.value();
+      if (copies.size() < 2)
+        continue;
+      std::sort(copies.begin(), copies.end(),
+                [](const Candidate &a, const Candidate &b) {
+                  return std::tuple(copyName(a.path), a.modified,
+                                    a.path.size(), a.path) <
+                         std::tuple(copyName(b.path), b.modified,
+                                    b.path.size(), b.path);
+                });
+      DuplicateGroup group;
+      group.name = QFileInfo(copies.first().path).fileName();
+      group.md5 = same.key();
+      group.size = size;
+      for (const auto &copy : std::as_const(copies)) {
+        group.paths.append(copy.path);
+        group.modified.append(copy.modified);
+      }
+      scan.groups.append(group);
+    }
+  }
+  checkCancel(token);
+  std::sort(scan.groups.begin(), scan.groups.end(),
+            [](const DuplicateGroup &a, const DuplicateGroup &b) {
+              return std::tuple(-a.size * (a.paths.size() - 1), a.paths.first()) <
+                     std::tuple(-b.size * (b.paths.size() - 1), b.paths.first());
+            });
+  return scan;
+}
 QList<DuplicateGroup>
 FileOps::duplicates(const QString &root,
                     const std::shared_ptr<std::atomic_bool> &token,
                     const Progress &progress) {
-  if (!QFileInfo(root).isDir() || QFileInfo(root).isSymLink())
-    fail("Wskaż zwykły katalog do przeszukania.");
-  QMap<QString, QStringList> candidates;
-  int entries = 0;
-  QElapsedTimer clock;
-  clock.start();
-  QDirIterator it(root,
-                  QDir::Files | QDir::Dirs | QDir::Hidden |
-                      QDir::NoDotAndDotDot | QDir::NoSymLinks,
-                  QDirIterator::Subdirectories);
-  while (it.hasNext()) {
-    checkCancel(token);
-    QString path = it.next();
-    if (++entries > 200000)
-      fail("Limit 200 000 wpisów. Wybierz mniejszy katalog.");
-    auto info = it.fileInfo();
-    if ((info.isFile() || info.isDir()) && !info.isReadable())
-      fail("Brak dostępu do: " + path);
-    if (info.isFile())
-      candidates[QString::number(info.size()) + "/" + info.fileName()].append(
-          path);
-    if (progress && clock.elapsed() >= 100) {
-      progress(entries, -1);
-      clock.restart();
-    }
-  }
-  QList<DuplicateGroup> result;
-  int hashed = 0;
-  for (auto paths : candidates) {
-    if (paths.size() < 2)
-      continue;
-    QMap<QString, QStringList> byHash;
-    for (const auto &p : paths) {
-      checkCancel(token);
-      auto info = QFileInfo(p);
-      qint64 size = 0;
-      QString md5 = FavoriteStore::hash(
-          p, token,
-          [&](qint64, qint64) {
-            if (progress && clock.elapsed() >= 100) {
-              progress(hashed, -2);
-              clock.restart();
-            }
-          },
-          &size);
-      if (size != info.size())
-        fail("Plik zmienił się podczas skanowania. Powtórz wyszukiwanie.");
-      byHash[md5].append(p);
-      ++hashed;
-      if (progress && clock.elapsed() >= 100) {
-        progress(hashed, -2);
-        clock.restart();
+  return findDuplicates(root, token, progress).groups;
+}
+TrashReport FileOps::trashCopies(const QList<DuplicateGroup> &groups,
+                                 const QSet<QString> &chosen,
+                                 const std::shared_ptr<std::atomic_bool> &token,
+                                 const Progress &progress) {
+  TrashReport r;
+  qint64 total = 0, done = 0;
+  for (const auto &group : groups)
+    for (const auto &path : group.paths)
+      if (chosen.contains(path))
+        total += group.size;
+  const auto compared = [&](qint64 n, qint64) {
+    if (progress)
+      progress(done + std::min(n, total - done), total);
+  };
+  bool prepared = false;
+  for (const auto &group : groups) {
+    QStringList staying;
+    for (const auto &path : group.paths)
+      if (!chosen.contains(path))
+        staying.append(path);
+    for (const auto &path : group.paths) {
+      if (!chosen.contains(path))
+        continue;
+      if (token->load()) {
+        r.cancelled = true;
+        return r;
+      }
+      const QString name = QFileInfo(path).fileName();
+      const QByteArray native = QFile::encodeName(path);
+      const auto skip = [&](const char *why) {
+        ++r.skipped;
+        r.skippedNotes << QString("%1 — %2").arg(name, QString::fromUtf8(why));
+        done += group.size;
+      };
+      struct stat before{}, now{};
+      if (lstat(native.constData(), &before)) {
+        skip("pliku już nie ma");
+        continue;
+      }
+      if (!S_ISREG(before.st_mode) || before.st_size != group.size) {
+        skip("plik zmienił się od wyszukiwania");
+        continue;
+      }
+      if (progress)
+        progress(done, total);
+      // A copy that stays, is another file and holds the same bytes now.
+      QString witness;
+      for (qsizetype i = 0; i < staying.size() && witness.isEmpty(); ++i) {
+        const auto &other = staying.at(i);
+        struct stat st{};
+        if (lstat(QFile::encodeName(other).constData(), &st) ||
+            !S_ISREG(st.st_mode) ||
+            (st.st_dev == before.st_dev && st.st_ino == before.st_ino))
+          continue;
+        try {
+          if (identicalBytes(path, other, token, compared)) {
+            witness = other;
+            staying.move(i, 0); // asked first for the next copy
+          }
+        } catch (const std::exception &) {
+          if (!token->load())
+            throw;
+          r.cancelled = true;
+          return r;
+        }
+      }
+      if (witness.isEmpty()) {
+        skip("nie ma drugiej takiej samej kopii, która zostaje");
+        continue;
+      }
+      if (lstat(native.constData(), &now) || !same(before, now)) {
+        skip("plik zmienił się przed przeniesieniem");
+        continue;
+      }
+      // Qt needs the data folder of the home trash ($XDG_DATA_HOME).
+      if (!prepared && !QDir().mkpath(QStandardPaths::writableLocation(
+                           QStandardPaths::GenericDataLocation))) {
+        r.error = "Nie można przygotować katalogu danych kosza.";
+        r.failedFile = name;
+        return r;
+      }
+      prepared = true;
+      QFile file(path);
+      if (!file.moveToTrash()) {
+        r.error = QString("Nie można przenieść pliku do kosza (%1). Plik "
+                          "pozostał na miejscu.")
+                      .arg(file.errorString());
+        r.failedFile = name;
+        return r;
+      }
+      ++r.trashed;
+      r.trashedPaths << path;
+      done += group.size;
+      if (progress)
+        progress(done, total);
+      // One folder reached by two ways: the other name went with the file.
+      if (lstat(QFile::encodeName(witness).constData(), &now)) {
+        r.error = "Druga kopia zniknęła razem z tym plikiem. Plik jest w koszu "
+                  "i można go przywrócić.";
+        r.failedFile = name;
+        return r;
       }
     }
-    for (auto group = byHash.cbegin(); group != byHash.cend(); ++group)
-      if (group.value().size() > 1) {
-        QFileInfo info(group.value().first());
-        result.append(
-            {info.fileName(), group.key(), info.size(), group.value()});
-      }
   }
-  checkCancel(token);
-  return result;
+  return r;
 }
 void FileOps::trash(const DuplicateGroup &group, const QString &selected,
                     const std::shared_ptr<std::atomic_bool> &token,
                     const Progress &progress) {
   checkCancel(token);
-  if (!group.paths.contains(selected) || !regular(selected) ||
-      QFileInfo(selected).fileName() != group.name)
+  if (!group.paths.contains(selected))
     fail("Wybrany plik nie należy już do tej grupy.");
-  struct stat before{}, after{};
-  if (lstat(QFile::encodeName(selected).constData(), &before))
-    fail("Brak pliku.");
-  auto report = [&](qint64 n, qint64) {
-    if (progress)
-      progress(n, -3);
-  };
-  qint64 size = 0;
-  if (FavoriteStore::hash(selected, token, report, &size) != group.md5 ||
-      size != group.size)
-    fail("Plik zmienił się od skanowania. Nie przeniesiono go do kosza.");
-  bool survivor = false;
-  for (const auto &other : group.paths) {
-    checkCancel(token);
-    if (other == selected || !regular(other) ||
-        QFileInfo(other).fileName() != group.name)
-      continue;
-    try {
-      qint64 otherSize = 0;
-      if (FavoriteStore::hash(other, token, report, &otherSize) == group.md5 &&
-          otherSize == group.size &&
-          identicalBytes(selected, other, token, report)) {
-        survivor = true;
-        break;
-      }
-    } catch (const std::exception &) {
-      checkCancel(token);
-    }
-  }
-  if (!survivor)
-    fail("Nie potwierdzono drugiej identycznej kopii. Pozostawiono plik.");
+  const auto r = trashCopies({group}, {selected}, token, progress);
+  if (!r.error.isEmpty())
+    fail(r.error);
   checkCancel(token);
-  if (lstat(QFile::encodeName(selected).constData(), &after) ||
-      !same(before, after))
-    fail("Plik zmienił się przed przeniesieniem. Pozostawiono go.");
-  if (!QDir().mkpath(QStandardPaths::writableLocation(
-          QStandardPaths::GenericDataLocation)))
-    fail("Nie można przygotować katalogu danych kosza.");
-  QFile trashFile(selected);
-  if (!trashFile.moveToTrash())
-    fail("Nie można przenieść pliku do kosza: " + trashFile.errorString() +
-         ". Pliku nie usunięto trwale.");
+  if (!r.trashed)
+    fail("Pozostawiono plik: " + r.skippedNotes.value(0));
 }
 namespace {
 bool sameItem(const struct stat &t, const TrashItem &item) {

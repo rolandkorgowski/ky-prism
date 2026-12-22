@@ -119,10 +119,11 @@ wybrać jedną. Obserwować RSS i VRAM po 100 przejściach na rzeczywistym RTX.
 - Kopia: źródło z EXIF/ICC, wybierz miejsce, Anuluj przed i w trakcie operacji,
   poprawny zapis i porównanie sum. Cel istniejący / utworzony w trakcie,
   pełny lub tylko do odczytu dysk; źródło zawsze pozostaje. FAT/exFAT: sprawdź bezpieczny zapis lub czytelną odmowę przy braku wsparcia systemu plików.
-- Duplikaty na jednorazowym katalogu: identyczna nazwa+rozmiar+MD5 = grupa;
-  inna nazwa albo zawartość = brak wspólnej grupy. Anuluj skan. Wybierz ścieżkę,
-  anuluj osobne potwierdzenie; następnie potwierdź przeniesienie jednej kopii
-  do kosza. Sprawdź odtworzenie przez Pliki. Usuń/zamień drugą kopię po skanie:
+- Duplikaty na jednorazowym katalogu: ta sama zawartość zdjęcia lub filmu =
+  grupa, także pod inną nazwą; inna zawartość, plik ukryty, pusty albo tekst =
+  brak na liście. Anuluj skan. Zaznacz kopie wierszem, spacją i Ctrl+A; ostatniej
+  kopii grupy nie da się zaznaczyć. Anuluj osobne potwierdzenie; następnie
+  potwierdź przeniesienie kilku kopii do kosza. Sprawdź odtworzenie przez Pliki. Usuń/zamień drugą kopię po skanie:
   program ma odmówić przeniesienia ostatniej/zmienionej kopii.
 - Jasna i ciemna skórka: dialogi, menu, zaznaczenia, czytelność ścieżek.
   Animacje tylko w czasie otwarcia/operacji, brak pracy w tle po zamknięciu.

@@ -410,6 +410,38 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-root columnview > listview > row.prism-drop-folder { background-color: ACCENT45; box-shadow: inset 0 0 0 2px ACCENT80; }
 .prism-root gridview > child.prism-drop-folder { background-color: ACCENT30; border-color: ACCENT80; }
 .prism-rowhead { font-weight: 700; }
+
+@keyframes prism-rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes prism-refuse { 0% { transform: none; } 20% { transform: translateX(-7px); } 45% { transform: translateX(6px); } 70% { transform: translateX(-4px); } 100% { transform: none; } }
+.prism-rise-0 { animation: prism-rise 300ms ease-out 0ms both; }
+.prism-rise-1 { animation: prism-rise 300ms ease-out 35ms both; }
+.prism-rise-2 { animation: prism-rise 300ms ease-out 70ms both; }
+.prism-rise-3 { animation: prism-rise 300ms ease-out 105ms both; }
+.prism-rise-4 { animation: prism-rise 300ms ease-out 140ms both; }
+.prism-rise-5 { animation: prism-rise 300ms ease-out 175ms both; }
+.prism-rise-6 { animation: prism-rise 300ms ease-out 210ms both; }
+.prism-rise-7 { animation: prism-rise 300ms ease-out 245ms both; }
+.prism-rise-8 { animation: prism-rise 300ms ease-out 280ms both; }
+.prism-rise-9 { animation: prism-rise 300ms ease-out 315ms both; }
+.prism-dup-folderline { padding: 6px 12px; }
+.prism-dup-frame { padding: 4px 6px; }
+.prism-dup-title { font-size: 1.08em; font-weight: 600; }
+.prism-dialog-root listview.prism-dup > row { all: unset; border-radius: 10px; }
+.prism-dialog-root listview.prism-dup:focus-within > row:selected { box-shadow: inset 0 0 0 1.5px ACCENT70; }
+.prism-dup-head { padding: 14px 8px 6px 8px; }
+.prism-dup-file { padding: 6px 10px; margin: 1px 0; border-radius: 9px; transition: background-color 180ms ease-out; }
+.prism-dup-file:hover { background-color: FG06; }
+.prism-dup-file.marked { background-color: rgba(226,70,89,0.13); }
+.prism-dup-file.marked:hover { background-color: rgba(226,70,89,0.20); }
+.prism-dup-file.refused { animation: prism-refuse 380ms ease-out; }
+.prism-dialog-root .prism-dup-name { transition: opacity 180ms ease-out; }
+.prism-dialog-root .marked .prism-dup-name { opacity: 0.62; }
+.prism-dialog-root .prism-dup-folder { font-size: 0.85em; color: FG60; }
+.prism-dialog-root .prism-dup-date { font-size: 0.85em; color: FG60; font-feature-settings: "tnum"; }
+.prism-dialog-root .prism-dup-badge { font-size: 0.82em; font-weight: 600; padding: 3px 9px; border-radius: 99px; color: FG70; background-color: FG10; transition: background-color 180ms ease-out, color 180ms ease-out; }
+.prism-dialog-root .marked .prism-dup-badge { background-color: #d23c50; color: #ffffff; }
+.prism-dup check { border: 1.5px solid FG50; border-radius: 6px; min-width: 16px; min-height: 16px; background-image: none; background-color: transparent; color: transparent; transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out; }
+.prism-dup check:checked { border-color: #d23c50; background-color: #d23c50; color: #ffffff; }
 .prism-thumbname { font-size: 0.9em; }
 .prism-thumbmeta { font-size: 0.8em; color: FG60; }
 

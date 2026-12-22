@@ -289,8 +289,10 @@ To see what is missing without installing anything:
   not changed since the question are moved, into the system trash, where
   they can be restored. Nothing is ever deleted permanently: if a disk has
   no usable trash, the file stays where it is. Folders are never moved.
-- Favourites, bookmarks, EXIF panel, copying to USB drives and duplicate
-  search. Originals are never modified; the only changes are the ones you
+- Finds duplicate photos and videos by their content, whatever their names.
+  Copies are chosen in a list with thumbnails and go to the trash after one
+  question; one copy of each always stays.
+- Favourites, bookmarks, EXIF panel and copying to USB drives. Originals are never modified; the only changes are the ones you
   confirm in a question (Overwrite when copying into a folder, a move to the
   trash).
 - Adjustable interface opacity (`Ctrl+Alt+O`). It changes only the toolbars

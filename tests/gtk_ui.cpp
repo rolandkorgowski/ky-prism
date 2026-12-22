@@ -11,6 +11,7 @@
 //                    throwaway display (Xvfb in a test machine).
 #include "gtkbase.h"
 #include "dialogs.h"
+#include "duplicates.h"
 #include "document.h"
 #include "language.h"
 #include "library_pane.h"
@@ -1925,7 +1926,7 @@ void scenario(const QString &photos, const QString &config,
   // --- copy and duplicate search through the dialog's own worker ---
   {
     const QString source = photos + "/red.jpg", target = work + "/kopia-red.jpg";
-    FileOpsDialog copy(source, false, photos, gtkWindow);
+    FileOpsDialog copy(source, photos, gtkWindow);
     copy.setSources({source});
     copy.setDestinationForTest(target);
     copy.runForTest();
@@ -1939,28 +1940,80 @@ void scenario(const QString &photos, const QString &config,
     copy.setDestinationForTest(target);
     check(copy.messageText().startsWith("Cel już istnieje"),
           "an existing target is never overwritten");
-    QDir().mkpath(work + "/a");
-    QDir().mkpath(work + "/b");
-    check(QFile::copy(source, work + "/a/dup.jpg") &&
-              QFile::copy(source, work + "/b/dup.jpg"),
-          "duplicate fixtures");
+  }
+  // --- duplicates: found by content, chosen, folded away, never the last ---
+  {
     {
-      FileOpsDialog empty({}, true, {}, gtkWindow);
-      check(!empty.canStart(), "no folder: the start button waits");
+      DuplicatesDialog empty({}, gtkWindow);
+      check(!empty.canStart() && !empty.animating(),
+            "no folder: the start button waits");
     }
-    FileOpsDialog duplicates({}, true, photos, gtkWindow);
-    check(duplicates.searching(), "duplicate mode");
+    const QString place = work + "/duplikaty";
+    QDir().mkpath(place + "/a");
+    QDir().mkpath(place + "/b");
+    solid(place + "/a/one.png", 64, 48, {200, 30, 30});
+    solid(place + "/a/two.png", 48, 64, {30, 30, 200});
+    solid(place + "/a/alone.png", 40, 40, {30, 200, 30});
+    check(QFile::copy(place + "/a/one.png", place + "/b/other name.png") &&
+              QFile::copy(place + "/a/one.png", place + "/b/one (1).png") &&
+              QFile::copy(place + "/a/two.png", place + "/b/two.png"),
+          "duplicate fixtures");
+    DuplicatesDialog duplicates(photos, gtkWindow);
     check(duplicates.canStart(), "library folder preselected, start enabled");
-    duplicates.selectFolderForTest(work);
+    QStringList left;
+    duplicates.trashed = [&](const QStringList &files) { left += files; };
+    duplicates.present();
+    duplicates.selectFolderForTest(place);
     check(!duplicates.active() && duplicates.canStart(),
           "choosing a folder waits for the start button");
     duplicates.startForTest();
-    check(duplicates.active() && !duplicates.canStart(),
+    check(duplicates.active() && !duplicates.canStart() && duplicates.animating(),
           "start button runs the search and is disabled meanwhile");
     waitFor([&] { return !duplicates.active(); }, "duplicate scan finished");
-    check(duplicates.messageText().startsWith("Znaleziono 1 grup") ||
-              duplicates.messageText().startsWith("Wybrany plik: "),
-          "one duplicate group found");
+    check(!duplicates.animating(), "no animation at rest");
+    check(duplicates.groupCount() == 2 && duplicates.rowCount() == 7 &&
+              duplicates.marked().isEmpty(),
+          "two groups under any name, nothing chosen in advance");
+    pump(700);
+    shot(content(dialogOf(gtkWindow)), "15b-duplicates-found");
+    // The last copy of a group cannot be chosen.
+    duplicates.toggleForTest(place + "/a/two.png");
+    duplicates.toggleForTest(place + "/b/two.png");
+    check(duplicates.marked() == QStringList{place + "/a/two.png"} &&
+              duplicates.messageText().startsWith("Jedna kopia zawsze zostaje"),
+          "one copy always stays");
+    duplicates.toggleForTest(place + "/a/two.png");
+    check(duplicates.marked().isEmpty(), "chosen no more");
+    duplicates.markSpareForTest();
+    const auto spare = duplicates.marked();
+    check(spare.size() == 3 && spare.contains(place + "/b/one (1).png"),
+          "every spare copy chosen, one stays in each group");
+    pump(250);
+    shot(content(dialogOf(gtkWindow)), "15c-duplicates-chosen");
+    duplicates.toggleForTest(place + "/b/one (1).png");
+    // Anuluj is the default answer and moves nothing.
+    auto *own = dialogOf(gtkWindow);
+    duplicates.askForTest();
+    waitFor([&] { return dialogOf(own) != nullptr; }, "trash question");
+    check(press(dialogOf(own), "Anuluj"), "cancel button");
+    waitFor([&] { return !dialogOf(own); }, "question closed");
+    check(!duplicates.active() && left.isEmpty() &&
+              QFileInfo::exists(spare.first()),
+          "nothing moved without a yes");
+    duplicates.askForTest();
+    waitFor([&] { return dialogOf(own) != nullptr; }, "question again");
+    check(press(dialogOf(own), "Przenieś 2 pliki do kosza"), "move button");
+    waitFor([&] { return left.size() == 2 && !duplicates.animating(); },
+            "two copies moved and folded away");
+    check(duplicates.groupCount() == 1 && duplicates.rowCount() == 3 &&
+              duplicates.marked().isEmpty() &&
+              duplicates.messageText().startsWith("Przeniesiono do kosza 2 pliki."),
+          "the group with two copies stays in the list");
+    int remaining = 0;
+    for (const char *name : {"/a/one.png", "/b/other name.png", "/b/one (1).png",
+                             "/a/two.png", "/b/two.png", "/a/alone.png"})
+      remaining += QFileInfo::exists(place + name);
+    check(remaining == 4, "only the chosen copies left their folders");
   }
   pump(100);
 

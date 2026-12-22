@@ -2,14 +2,32 @@
 // Toolkit-independent copy / duplicate / trash operations (QtCore only).
 #include "favorites.h"
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <atomic>
 #include <memory>
+// Files with exactly the same bytes, whatever their names. The first path is
+// the likely original: no "(1)" or "kopia" in its name, then the oldest.
 struct DuplicateGroup {
-  QString name, md5;
+  QString name, md5; // name: of the first path
   qint64 size = 0;
   QStringList paths;
+  QList<qint64> modified; // of each path, ms since the epoch
+  void remove(const QString &path) {
+    if (const auto i = paths.indexOf(path); i >= 0) {
+      paths.removeAt(i);
+      modified.removeAt(i);
+    }
+    if (!paths.isEmpty())
+      name = paths.first().mid(paths.first().lastIndexOf('/') + 1);
+  }
+};
+struct DuplicateScan {
+  QList<DuplicateGroup> groups; // those that free the most space first
+  int files = 0;      // photographs and films looked at
+  int unreadable = 0; // folders and files without access, left out
+  int changed = 0;    // files that changed while they were read, left out
 };
 struct FileResult {
   QList<DuplicateGroup> groups;
@@ -83,11 +101,27 @@ public:
   static CopyReport copyItems(const QList<CopyItem> &, bool overwrite,
                               const std::shared_ptr<std::atomic_bool> &,
                               const Progress & = {});
+  // Photographs and films with the same content in a folder and below it.
+  // Left out: links, empty and hidden files, hidden and trash folders, and
+  // further names of one file (hard links, folders mounted twice): moving
+  // such a name away frees nothing.
+  // Progress: (entries, -1) while listing, then (bytes, all bytes).
+  static DuplicateScan
+  findDuplicates(const QString &root, const std::shared_ptr<std::atomic_bool> &,
+                 const Progress & = {});
   static QList<DuplicateGroup>
   duplicates(const QString &root, const std::shared_ptr<std::atomic_bool> &,
              const Progress & = {});
-  // Explicitly called only after the GUI's confirmation. Never deletes
-  // permanently.
+  // Moves the chosen copies to the system trash, called only after the GUI's
+  // confirmation. Never deletes permanently. Each file goes only after it was
+  // compared, byte by byte, with a copy of its group that was not chosen: two
+  // chosen copies never vouch for each other, and one always stays.
+  // A copy that changed is skipped; stops at the first error of the trash.
+  static TrashReport trashCopies(const QList<DuplicateGroup> &,
+                                 const QSet<QString> &chosen,
+                                 const std::shared_ptr<std::atomic_bool> &,
+                                 const Progress & = {});
+  // The same for one copy; throws when it stays where it is.
   static void trash(const DuplicateGroup &, const QString &selected,
                     const std::shared_ptr<std::atomic_bool> &,
                     const Progress & = {});

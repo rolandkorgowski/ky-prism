@@ -1,6 +1,7 @@
 #include "file_ops.h"
 #include "browser_history.h"
 #include <QApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -9,6 +10,7 @@
 #include <QTimer>
 #include <iostream>
 #include <stdexcept>
+#include <unistd.h>
 void check(bool ok, const char *s) {
   if (!ok)
     throw std::runtime_error(s);
@@ -94,41 +96,128 @@ int main(int argc, char **argv) {
     });
     check(read(raced) == "keep existing", "destination race overwrote file");
     auto root = tmp.path() + "/duplicates";
-    QDir().mkpath(root + "/a");
-    QDir().mkpath(root + "/b");
-    QDir().mkpath(root + "/c");
-    QDir().mkpath(root + "/d");
+    for (const char *folder : {"a", "b", "c", "d", ".hidden", "$RECYCLE.BIN",
+                               ".Trash-1000/files", "@eaDir", "closed"})
+      QDir().mkpath(root + "/" + folder);
+    // `days` old, so that the order in a group is known.
+    const auto aged = [](const QString &path, int days) {
+      QFile file(path);
+      check(file.open(QIODevice::ReadWrite) &&
+                file.setFileTime(QDateTime::currentDateTime().addDays(-days),
+                                 QFileDevice::FileModificationTime),
+            "file time");
+    };
     auto a = root + "/a/photo.jpg", b = root + "/b/photo.jpg",
-         c = root + "/c/renamed.jpg", d = root + "/d/photo.jpg";
-    write(a, "same");
-    write(b, "same");
-    write(c, "same");
+         c = root + "/c/renamed.JPG", d = root + "/d/photo.jpg",
+         numbered = root + "/a/photo (1).jpg";
+    for (const auto &path : {a, b, c, numbered})
+      write(path, "same");
     write(d, "diff");
+    aged(b, 9);
+    aged(a, 5);
+    aged(c, 2);
+    aged(numbered, 30); // the oldest, but plainly a copy
+    // None of these is a second photograph.
+    for (const char *path :
+         {".hidden/photo.jpg", "$RECYCLE.BIN/$R1.jpg", ".hidden.jpg",
+          ".Trash-1000/files/photo.jpg", "@eaDir/photo.jpg", "a/note.txt",
+          "b/note.txt"})
+      write(root + "/" + path, "same");
+    write(root + "/a/empty.jpg", "");
+    write(root + "/b/empty.jpg", "");
     QFile::link(a, root + "/symlink.jpg");
-    auto groups = FileOps::duplicates(root, token);
-    check(groups.size() == 1 && groups[0].paths.size() == 2 &&
-              groups[0].paths.contains(a) && groups[0].paths.contains(b),
-          "name+size+MD5 grouping");
-    write(b, "diff");
-    refuses([&] { FileOps::trash(groups.first(), a, token); });
-    check(QFileInfo::exists(a), "last original removed");
-    write(b, "same");
-    refuses([&] { FileOps::trash(groups.first(), c, token); });
-    bool mutated = false;
-    refuses([&] {
-      FileOps::trash(groups.first(), a, token, [&](auto, auto) {
-        if (!mutated) {
-          write(a, "evil");
-          mutated = true;
+    check(!::link(QFile::encodeName(d).constData(),
+                  QFile::encodeName(root + "/a/hardlink.jpg").constData()),
+          "hard link");
+    auto scan = FileOps::findDuplicates(root, token);
+    auto groups = scan.groups;
+    check(groups.size() == 1 && groups[0].paths == QStringList{b, a, c, numbered},
+          "same content under any name, the original first");
+    check(groups[0].name == "photo.jpg" && groups[0].modified.size() == 4 &&
+              groups[0].modified[0] < groups[0].modified[1],
+          "group header");
+    check(scan.files == 6 && !scan.unreadable && !scan.changed,
+          "photographs and films only");
+    // A folder without access is left out and told of, not the end of it.
+    const auto closed = root + "/closed";
+    if (::geteuid() != 0) {
+      QFile::setPermissions(closed, {});
+      scan = FileOps::findDuplicates(root, token);
+      check(scan.groups.size() == 1 && scan.unreadable == 1, "closed folder");
+      QFile::setPermissions(closed, QFile::ReadOwner | QFile::WriteOwner |
+                                        QFile::ExeOwner);
+    }
+    // Same size, same beginning and end, one other byte in the middle.
+    {
+      const auto large = tmp.path() + "/large";
+      QDir().mkpath(large);
+      QByteArray film(300000, 'x');
+      write(large + "/1.mp4", film);
+      write(large + "/2.mp4", film);
+      film[150000] = 'y';
+      write(large + "/3.mp4", film);
+      write(large + "/small1.png", "tiny");
+      write(large + "/small2.png", "tiny");
+      write(large + "/small3.png", "tiny");
+      qint64 last = 0, all = 0;
+      const auto sorted = FileOps::duplicates(large, token, [&](auto n, auto t) {
+        if (t > 0) {
+          last = n;
+          all = t;
         }
       });
-    });
-    check(QFileInfo::exists(a), "changed selected file removed");
+      check(sorted.size() == 2 && sorted[0].size == 300000 &&
+                sorted[0].paths.size() == 2 && sorted[1].paths.size() == 3 &&
+                last <= all,
+            "the whole content decides, the largest saving first");
+      auto stop = std::make_shared<std::atomic_bool>(true);
+      refuses([&] { FileOps::findDuplicates(large, stop); });
+      check(!FileOps::trashCopies(sorted, {sorted[0].paths[0]}, stop).trashed &&
+                QFileInfo::exists(sorted[0].paths[0]),
+            "cancelled move");
+    }
+    // One always stays: all chosen, nothing moves.
+    const auto everything = [&] {
+      return QFileInfo::exists(a) && QFileInfo::exists(b) &&
+             QFileInfo::exists(c) && QFileInfo::exists(numbered);
+    };
+    auto report = FileOps::trashCopies(groups, {a, b, c, numbered}, token);
+    check(!report.trashed && report.skipped == 4 && everything(),
+          "two chosen copies vouched for each other");
+    // The copies that should stay changed since the question.
+    write(b, "diff");
+    report = FileOps::trashCopies(groups, {a, c, numbered}, token);
+    check(!report.trashed && report.skipped == 3 && everything(),
+          "last original removed");
+    // ... or became another name of the very same file.
+    check(QFile::remove(b) && !::link(QFile::encodeName(a).constData(),
+                                      QFile::encodeName(b).constData()),
+          "second name");
+    report = FileOps::trashCopies(groups, {a, c, numbered}, token);
+    check(QFileInfo::exists(a) && report.trashed == 2 && report.skipped == 1,
+          "the only file removed for its second name");
+    check(QFile::remove(b), "second name removed");
+    write(b, "same");
+    write(c, "same");
+    // Not of the group, or changed while it was compared.
+    refuses([&] { FileOps::trash(groups.first(), d, token); });
     write(a, "same");
+    for (const char *content : {"evil", "same"}) { // written anew counts too
+      report = FileOps::trashCopies(groups, {a}, token, [&](auto done, auto) {
+        if (!done) {
+          QThread::msleep(20);
+          write(a, content);
+        }
+      });
+      check(!report.trashed && report.skipped == 1 && read(a) == content,
+            "changed selected file removed");
+    }
     // Destructive path tested ONLY inside our disposable temporary directory.
-    FileOps::trash(groups.first(), a, token);
-    check(!QFileInfo::exists(a) && read(b) == "same",
-          "trash selected copy failed");
+    report = FileOps::trashCopies(groups, {a, c}, token);
+    check(report.trashed == 2 && report.trashedPaths == QStringList{a, c} &&
+              report.error.isEmpty() && !QFileInfo::exists(a) &&
+              !QFileInfo::exists(c) && read(b) == "same",
+          "trash selected copies failed");
     refuses([&] { FileOps::trash(groups.first(), b, token); });
     check(QFileInfo::exists(b), "last remaining copy removed");
     BrowserHistory history;

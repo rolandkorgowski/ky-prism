@@ -40,7 +40,7 @@ target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB JPEG::JPEG Threads::Threads ${CMAKE_DL_LIBS})
 add_library(prism_gtk STATIC
   src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
-  src/gtk/dialogs.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
+  src/gtk/dialogs.cpp src/gtk/duplicates.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
   src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/video_view.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
 target_include_directories(prism_gtk PUBLIC src src/gtk)

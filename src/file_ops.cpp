@@ -145,8 +145,9 @@ FileDialog::FileDialog(const QString &photo, bool duplicates,
 
   message = new UiLabel(
       searching
-          ? "Identyczność: nazwa + wielkość + MD5. Wskaż katalog. Przenoszenie "
-            "do kosza wymaga dodatkowego potwierdzenia."
+          ? "Identyczność: ta sama zawartość, bez względu na nazwę. "
+                  "Wskaż katalog. Przenoszenie do kosza wymaga "
+                  "dodatkowego potwierdzenia."
           : "Wybierz miejsce zapisania kopii. Oryginał pozostanie bez zmian.");
   message->setTextFormat(Qt::PlainText);
   message->setWordWrap(true);
@@ -456,7 +457,7 @@ void FileDialog::removeSelected() {
   start([group, path, existing](auto t, auto p) mutable {
     FileOps::trash(group, path, t, p);
     for (auto &g : existing)
-      g.paths.removeAll(path);
+      g.remove(path);
     existing.removeIf([](const auto &g) { return g.paths.size() < 2; });
     return FileResult{existing, {}, "Przeniesiono do kosza: " + path, false};
   });

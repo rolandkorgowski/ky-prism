@@ -3,6 +3,39 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.20.0 — duplikaty od nowa
+
+- Zgłoszenie: wyszukiwanie duplikatów źle działa i błędnie pokazuje,
+  wybieranie jest słabe, brakuje dobrej animacji.
+- Przyczyny błędnych wyników, odtworzone na katalogu próbnym:
+  - Warunkiem była **identyczna nazwa**, więc kopie takie jak „IMG_1 (1).jpg”
+    albo „kopia-IMG_1.jpg” (tak nazywa je sam ky-prism) nie były znajdowane.
+  - Lista obejmowała wszystkie pliki: teksty, puste, ukryte i systemowe.
+  - Druga nazwa tego samego pliku (dowiązanie twarde) uchodziła za kopię,
+    chociaż jej usunięcie nie zwalnia miejsca.
+  - Jeden katalog bez dostępu przerywał całe wyszukiwanie.
+- Teraz duplikat to zdjęcie lub film o tej samej zawartości, pod dowolną
+  nazwą (`FileOps::findDuplicates`): najpierw rozmiar, potem 16 KiB z początku
+  i z końca, na końcu cały plik. Pomijane są katalogi ukryte, kosze (także
+  `$RECYCLE.BIN` z dysków Windows) i miniatury `@eaDir`. Miejsca bez dostępu
+  są pomijane i liczone w oknie. 40 000 plików z 10 000 grup: 2,5 s i 52 MiB RAM.
+- Kosz (`FileOps::trashCopies`) przyjmuje wiele plików naraz. Każdy jest przed
+  przeniesieniem porównywany bajt po bajcie z kopią, której **nie** zaznaczono,
+  więc dwie zaznaczone kopie nie mogą poświadczyć siebie nawzajem i jedna
+  zawsze zostaje.
+- Nowe okno (`src/gtk/duplicates.cpp`): miniatura i liczba kopii każdej grupy,
+  pod nią miejsca kopii. Kliknięcie w wiersz, spacja lub Enter zaznacza,
+  „Zaznacz zbędne kopie” (Ctrl+A) zostawia w każdej grupie najpewniejszy
+  oryginał (nazwa bez „(1)” i „kopia”, potem najstarszy), a przycisk katalogu
+  zaznacza wszystkie kopie z jednego katalogu. Jedno potwierdzenie na całość,
+  domyślnie Anuluj.
+- Animacje: praca wyszukiwania, płynny pasek postępu, wjazd wyników, zwijanie
+  przeniesionych wierszy i odmowa zaznaczenia ostatniej kopii. Szanują
+  systemowe wyłączenie animacji, a w spoczynku nic nie odświeża okna.
+- Przeniesione zdjęcia znikają też z podglądu, kart i biblioteki, tak jak po
+  klawiszu Delete.
+
+
 ## 0.20.0 — szybkie duże zdjęcia i koniec znikania programu w dużych folderach
 
 - Zgłoszenie: program zaciął się i wyłączył podczas przeglądania dużego

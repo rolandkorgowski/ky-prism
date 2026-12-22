@@ -317,6 +317,11 @@ void draw(cairo_t *cr, const QString &name, double x, double y, double size,
       p.line(11, 13, 17, 13);
       p.line(11, 16, 17, 16);
     }
+  } else if (name == "checked") {
+    p.setBrush(soft);
+    p.roundedRect(3.5, 3.5, 17, 17, 4);
+    p.noBrush();
+    p.polyline({7.5, 12.3, 10.8, 15.5, 16.8, 8.8});
   } else if (name == "openUsb") {
     p.setBrush(soft);
     p.roundedRect(6, 9, 12, 12, 3);

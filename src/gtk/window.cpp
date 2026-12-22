@@ -1,6 +1,7 @@
 #include "window.h"
 #include "browser_history.h"
 #include "dialogs.h"
+#include "duplicates.h"
 #include "document.h"
 #include "favorites.h"
 #include "file_ops_core.h"
@@ -130,6 +131,7 @@ struct PrismWindow::Impl : QObject {
   std::unique_ptr<BookmarksDialog> bookmarksDialog;
   std::unique_ptr<AboutDialog> aboutDialog;
   std::unique_ptr<FileOpsDialog> fileDialog;
+  std::unique_ptr<DuplicatesDialog> duplicatesDialog;
   std::unique_ptr<PhotoPrint> printJob;
   GtkWidget *smoothToggle = nullptr;
   bool smoothZoom = PrismSettings::storedSmoothZoom(PrismSettings::appearanceFile());
@@ -1070,24 +1072,39 @@ struct PrismWindow::Impl : QObject {
       gtk_window_fullscreen(window);
     }
   }
-  void showFileDialog(bool duplicates) {
+  void showCopyDialog() {
     if (isShuttingDown)
       return;
-    if (!duplicates && selectedPhotos().isEmpty()) {
+    if (selectedPhotos().isEmpty()) {
       setStatus("Najpierw otwórz zdjęcie do skopiowania.");
       return;
     }
-    if (fileDialog) {
-      fileDialog->present();
-      return;
-    }
-    fileDialog = std::make_unique<FileOpsDialog>(
-        activePhoto(), duplicates,
-        Gx::qs(gtk_editable_get_text(GTK_EDITABLE(folderPath))), window);
-    fileDialog->closed = [this] { fileDialog.reset(); };
-    if (!duplicates)
+    if (!fileDialog) {
+      fileDialog = std::make_unique<FileOpsDialog>(
+          activePhoto(), Gx::qs(gtk_editable_get_text(GTK_EDITABLE(folderPath))),
+          window);
+      fileDialog->closed = [this] { fileDialog.reset(); };
       fileDialog->setSources(selectedPhotos());
+    }
     fileDialog->present();
+  }
+  void showDuplicates() {
+    if (isShuttingDown)
+      return;
+    if (!duplicatesDialog) {
+      duplicatesDialog = std::make_unique<DuplicatesDialog>(
+          Gx::qs(gtk_editable_get_text(GTK_EDITABLE(folderPath))), window);
+      duplicatesDialog->closed = [this] { duplicatesDialog.reset(); };
+      duplicatesDialog->trashed = [this](const QStringList &files) {
+        if (isShuttingDown)
+          return;
+        const QSet<QString> gone(files.cbegin(), files.cend());
+        trashNext = survivor(path, gone, comparedPath);
+        trashNextCompared = survivor(comparedPath, gone, path);
+        forget(gone);
+      };
+    }
+    duplicatesDialog->present();
   }
   // ------------------------------------------------- clipboard / export ---
   // The clipboard offers the photograph twice: as a PNG image (editors,
@@ -2169,7 +2186,7 @@ struct PrismWindow::Impl : QObject {
       selectTab((activeTabIndex + int(tabStates.size()) - 1) %
                 int(tabStates.size()));
     };
-    a["copy"] = [this] { showFileDialog(false); };
+    a["copy"] = [this] { showCopyDialog(); };
     a["copyImage"] = [this] { copyToClipboard(); };
     a["copyPath"] = [this] { copyPhotoPath(); };
     a["copySelectionPaths"] = [this] { copySelectionPaths(); };
@@ -2181,7 +2198,7 @@ struct PrismWindow::Impl : QObject {
     };
     a["videoAutoplay"] = [this] { setVideoAutoplay(!videoAutoplay); };
     a["photoMenu"] = [this] { showPhotoMenuFromKeyboard(); };
-    a["duplicates"] = [this] { showFileDialog(true); };
+    a["duplicates"] = [this] { showDuplicates(); };
     a["trashPhoto"] = [this] { trashPhoto(); };
     a["trashSelection"] = [this] { trashSelection(); };
     a["usb"] = [this] { openUsb(); };
@@ -3218,15 +3235,12 @@ struct PrismWindow::Impl : QObject {
       }
     }));
   }
-  // Step 4: report, and let nothing keep showing a photo that left.
-  void trashFinished() {
-    if (isShuttingDown)
-      return;
-    const TrashReport r = trashJob.result();
-    const QSet<QString> gone(r.trashedPaths.cbegin(), r.trashedPaths.cend());
-    bool replaced = false; // another photo took the place of a trashed one
+  // Nothing keeps showing a photo that went to the trash. True when another
+  // photo (trashNext, trashNextCompared) took its place.
+  bool forget(const QSet<QString> &gone) {
+    bool replaced = false;
     if (!gone.isEmpty()) {
-      for (const auto &moved : r.trashedPaths)
+      for (const auto &moved : gone)
         siblings.removeAll(moved);
       // The next photo opened lists the folder again (a listing in flight
       // may still name the moved files, and new files may have appeared).
@@ -3260,6 +3274,15 @@ struct PrismWindow::Impl : QObject {
       }
       libraryPane->refresh();
     }
+    return replaced;
+  }
+  // Step 4: report, and let nothing keep showing a photo that left.
+  void trashFinished() {
+    if (isShuttingDown)
+      return;
+    const TrashReport r = trashJob.result();
+    const bool replaced =
+        forget({r.trashedPaths.cbegin(), r.trashedPaths.cend()});
     QString text;
     if (r.cancelled)
       text = Ui::tr("Przerwano przenoszenie do kosza.");
@@ -3348,6 +3371,8 @@ struct PrismWindow::Impl : QObject {
       libraryPane->stop();
     if (fileDialog)
       fileDialog->cancelForShutdown();
+    if (duplicatesDialog)
+      duplicatesDialog->cancelForShutdown();
     if (usb)
       usb->shutdown();
     prefetchDelay.stop();
@@ -3388,6 +3413,7 @@ PrismWindow::~PrismWindow() {
   d->bookmarksDialog.reset();
   d->aboutDialog.reset();
   d->fileDialog.reset();
+  d->duplicatesDialog.reset();
   d->printJob.reset();
   d->usb.reset();
   d->prefetchDelay.stop();
@@ -3425,6 +3451,7 @@ bool PrismWindow::exporting() const { return d->exportWatcher.isRunning(); }
 bool PrismWindow::writing() const {
   return exporting() || copyingToFolder() || movingToTrash() ||
          (d->fileDialog && d->fileDialog->active()) ||
+         (d->duplicatesDialog && d->duplicatesDialog->writing()) ||
          (d->printJob && d->printJob->running());
 }
 bool PrismWindow::memoryLow() const { return d->memoryLow; }
@@ -3467,6 +3494,8 @@ void PrismWindow::close() {
     d->aboutDialog->hide();
   if (d->fileDialog)
     d->fileDialog->hide();
+  if (d->duplicatesDialog)
+    d->duplicatesDialog->hide();
   gtk_widget_set_visible(GTK_WIDGET(d->window), FALSE);
   if (closed)
     closed();

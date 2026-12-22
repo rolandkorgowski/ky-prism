@@ -1087,7 +1087,7 @@ void FavoritesDialog::hide() {
 }
 int FavoritesDialog::rowCount() const { return d->table->rowCount(); }
 
-// ------------------------------------------------- copy / duplicates -----
+// --------------------------------------------------------------- copy ---
 struct FileOpsDialog::Impl : QObject {
   FileOpsDialog *q = nullptr;
   Dialogs::Shell s;
@@ -1095,17 +1095,13 @@ struct FileOpsDialog::Impl : QObject {
   QFutureWatcher<FileResult> watcher;
   std::shared_ptr<std::atomic_bool> token =
       std::make_shared<std::atomic_bool>(false);
-  std::unique_ptr<Table> table;
   GtkWidget *message = nullptr, *destinationLabel = nullptr,
             *progress = nullptr, *action = nullptr, *cancelButton = nullptr,
-            *choose = nullptr, *copyList = nullptr, *startButton = nullptr;
+            *choose = nullptr, *copyList = nullptr;
   guint pulse = 0;
   QString source, destination, root, copyListSource;
   QStringList sources;
-  QList<DuplicateGroup> groups;
-  // Table row → (group, path) for path rows; group rows map to (-1, "").
-  QList<QPair<int, QString>> rowTargets;
-  bool searching = false, active = false, shuttingDown = false;
+  bool active = false, shuttingDown = false;
   Alive alive;
 
   void setBusy(bool indeterminate) {
@@ -1137,40 +1133,8 @@ struct FileOpsDialog::Impl : QObject {
     gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(copyList)),
                              bytes.constData(), bytes.size());
   }
-  void showGroups() {
-    QList<Table::Row> rows;
-    rowTargets.clear();
-    for (int g = 0; g < groups.size(); ++g) {
-      const auto &group = groups.at(g);
-      rows.append(Table::Row{
-          {group.name, QString::number(group.size) + " B · " + group.md5},
-          {},
-          true,
-          {}});
-      rowTargets.append(QPair<int, QString>(-1, QString()));
-      for (const auto &path : group.paths) {
-        rows.append(Table::Row{{path, {}}, {}, false, path});
-        rowTargets.append(QPair<int, QString>(g, path));
-      }
-    }
-    table->setRows(rows);
-    if (rowTargets.size() > 1)
-      table->select(1);
-  }
-  QPair<int, QString> selectedTarget() const {
-    const int index = table ? table->selected() : -1;
-    return index >= 0 && index < rowTargets.size() ? rowTargets.at(index)
-                                                   : QPair<int, QString>{-1, {}};
-  }
   void updateSelection() {
-    const auto target = selectedTarget();
-    const bool selected = target.first >= 0;
-    gtk_widget_set_sensitive(
-        action, !active && (searching ? selected : !destination.isEmpty()));
-    if (searching && selected && !active)
-      Ui::text(message,
-               "Wybrany plik: " + target.second +
-                   "\nAlt+K: przenieś do kosza po osobnym potwierdzeniu.");
+    gtk_widget_set_sensitive(action, !active && !destination.isEmpty());
   }
   void start(std::function<FileResult(const std::shared_ptr<std::atomic_bool> &,
                                       const Progress &)>
@@ -1180,8 +1144,6 @@ struct FileOpsDialog::Impl : QObject {
     active = true;
     token = std::make_shared<std::atomic_bool>(false);
     gtk_widget_set_sensitive(choose, FALSE);
-    if (startButton)
-      gtk_widget_set_sensitive(startButton, FALSE);
     gtk_widget_set_sensitive(action, FALSE);
     gtk_widget_set_sensitive(cancelButton, TRUE);
     Ui::text(Ui::buttonLabel(cancelButton), "&Anuluj");
@@ -1200,15 +1162,9 @@ struct FileOpsDialog::Impl : QObject {
                                             double(n) / double(total));
             } else
               setBusy(true);
-            Ui::text(message,
-                     total == -1   ? QString("Skanowanie: %1 wpisów…").arg(n)
-                     : total == -2 ? QString("Porównano: %1 plików…").arg(n)
-                     : total == -3
-                         ? QString("Weryfikacja przed przeniesieniem: %1 MiB…")
-                               .arg(n / 1048576.0, 0, 'f', 1)
-                         : QString("Przetworzono: %1 / %2 MiB")
-                               .arg(n / 1048576.0, 0, 'f', 1)
-                               .arg(total / 1048576.0, 0, 'f', 1));
+            Ui::text(message, QString("Przetworzono: %1 / %2 MiB")
+                                  .arg(n / 1048576.0, 0, 'f', 1)
+                                  .arg(total / 1048576.0, 0, 'f', 1));
           },
           Qt::QueuedConnection);
     };
@@ -1225,8 +1181,6 @@ struct FileOpsDialog::Impl : QObject {
     active = false;
     setBusy(false);
     gtk_widget_set_sensitive(choose, TRUE);
-    if (startButton)
-      gtk_widget_set_sensitive(startButton, !root.isEmpty());
     gtk_widget_set_sensitive(cancelButton, TRUE);
     Ui::text(Ui::buttonLabel(cancelButton), "Z&amknij");
     gtk_progress_bar_set_fraction(
@@ -1239,13 +1193,8 @@ struct FileOpsDialog::Impl : QObject {
                             : result.error);
     else if (!result.error.isEmpty())
       Ui::text(message, result.error);
-    else {
+    else
       Ui::text(message, result.message);
-      if (searching) {
-        groups = result.groups;
-        showGroups();
-      }
-    }
     updateSelection();
   }
   void requestClose() {
@@ -1300,48 +1249,6 @@ struct FileOpsDialog::Impl : QObject {
                                 setDestination(name);
                             });
   }
-  // Choosing a folder only selects it; the search starts with its own button.
-  void selectRoot(const QString &directory) {
-    if (active)
-      return;
-    root = directory;
-    Ui::literal(destinationLabel, directory);
-    groups.clear();
-    showGroups();
-    gtk_widget_set_visible(progress, FALSE);
-    Ui::text(message, "Katalog wybrany. Kliknij „Rozpocznij wyszukiwanie”.");
-    gtk_widget_set_sensitive(startButton, TRUE);
-    gtk_widget_grab_focus(startButton);
-    updateSelection();
-  }
-  void searchIn(const QString &directory) {
-    root = directory;
-    Ui::literal(destinationLabel, directory);
-    groups.clear();
-    showGroups();
-    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(progress), 0.0);
-    start([directory](auto t, auto p) {
-      auto found = FileOps::duplicates(directory, t, p);
-      return FileResult{
-          found,
-          {},
-          found.isEmpty()
-              ? QString("Nie znaleziono duplikatów. Duplikat to plik o tej "
-                        "samej nazwie, wielkości i zawartości (MD5) w innym "
-                        "miejscu wybranego katalogu lub jego podkatalogów.")
-              : QString("Znaleziono %1 grup duplikatów. Wybierz "
-                        "konkretną ścieżkę do przeniesienia do kosza.")
-                    .arg(found.size()),
-          false};
-    });
-  }
-  void search() {
-    Dialogs::chooseFolder(s.window, "Gdzie szukać duplikatów?", root,
-                          [this, alive = alive.flag](QString directory) {
-                            if (*alive && !directory.isEmpty() && !shuttingDown)
-                              selectRoot(directory);
-                          });
-  }
   void copy() {
     auto list = sources;
     auto dst = destination;
@@ -1357,134 +1264,62 @@ struct FileOpsDialog::Impl : QObject {
           false};
     });
   }
-  void removeSelected() {
-    const auto target = selectedTarget();
-    if (active || target.first < 0 || target.first >= groups.size())
-      return;
-    const auto group = groups.at(target.first);
-    const QString path = target.second;
-    Dialogs::message(
-        s.window, "Potwierdź przeniesienie do kosza",
-        "Przenieść ten plik do kosza?",
-        path + PrismLanguage::text("\n\nPrzed przeniesieniem ponownie sprawdzę "
-                                   "zawartość i drugą kopię."),
-        {"&Anuluj", "Przenieś do kosza"}, 0, 0,
-        [this, group, path, alive = alive.flag](int choice) {
-          if (!*alive || choice != 1 || shuttingDown)
-            return;
-          auto existing = groups;
-          start([group, path, existing](auto t, auto p) mutable {
-            FileOps::trash(group, path, t, p);
-            for (auto &g : existing)
-              g.paths.removeAll(path);
-            existing.removeIf([](const auto &g) { return g.paths.size() < 2; });
-            return FileResult{existing, {}, "Przeniesiono do kosza: " + path,
-                              false};
-          });
-        });
-  }
 };
-FileOpsDialog::FileOpsDialog(const QString &photo, bool duplicates,
-                             const QString &directory, GtkWindow *parent)
+FileOpsDialog::FileOpsDialog(const QString &photo, const QString &directory,
+                             GtkWindow *parent)
     : d(new Impl) {
   auto *impl = d.get();
   d->q = this;
   d->source = photo;
   d->root = directory;
-  d->searching = duplicates;
   if (!photo.isEmpty())
     d->sources.append(photo);
   d->pool.setMaxThreadCount(1);
   d->pool.setThreadPriority(QThread::LowPriority);
-  d->s = Dialogs::shell(
-      parent, duplicates ? "Duplikaty · ky-prism" : "Kopia zdjęcia · ky-prism",
-      duplicates ? "BIBLIOTEKA  /  PORZĄDKOWANIE" : "BIBLIOTEKA  /  KOPIOWANIE",
-      duplicates ? "Znajdź duplikaty" : "Utwórz kopię zdjęć",
-      duplicates ? 900 : 740, duplicates ? 600 : 480, true);
+  d->s = Dialogs::shell(parent, "Kopia zdjęcia · ky-prism",
+                        "BIBLIOTEKA  /  KOPIOWANIE", "Utwórz kopię zdjęć", 740,
+                        480, true);
   *d->s.close = [impl] { impl->requestClose(); };
-  if (!duplicates) {
-    d->copyList = gtk_text_view_new();
-    gtk_text_view_set_editable(GTK_TEXT_VIEW(d->copyList), FALSE);
-    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(d->copyList), FALSE);
-    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(d->copyList), GTK_WRAP_CHAR);
-    Ui::accessible(d->copyList, "Pliki do skopiowania");
-    auto *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 96);
-    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), d->copyList);
-    auto *card = Gx::vbox();
-    Gx::addClass(card, "prism-card");
-    Gx::addClass(card, "prism-exif");
-    gtk_box_append(GTK_BOX(card), scroll);
-    gtk_box_append(GTK_BOX(d->s.body), card);
-    d->copyListSource = d->sources.join("\n");
-    d->renderCopyList();
-    Ui::dynamic(d->copyList, [impl] { impl->renderCopyList(); });
-  }
-  d->message = wrapped(
-      duplicates
-          ? "Identyczność: nazwa + wielkość + MD5. Wskaż katalog i kliknij "
-            "„Rozpocznij wyszukiwanie”. Przenoszenie do kosza wymaga "
-            "dodatkowego potwierdzenia."
-          : "Wybierz miejsce zapisania kopii. Oryginał pozostanie bez zmian.");
+  d->copyList = gtk_text_view_new();
+  gtk_text_view_set_editable(GTK_TEXT_VIEW(d->copyList), FALSE);
+  gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(d->copyList), FALSE);
+  gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(d->copyList), GTK_WRAP_CHAR);
+  Ui::accessible(d->copyList, "Pliki do skopiowania");
+  auto *scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                 GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 96);
+  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), d->copyList);
+  auto *card = Gx::vbox();
+  Gx::addClass(card, "prism-card");
+  Gx::addClass(card, "prism-exif");
+  gtk_box_append(GTK_BOX(card), scroll);
+  gtk_box_append(GTK_BOX(d->s.body), card);
+  d->copyListSource = d->sources.join("\n");
+  d->renderCopyList();
+  Ui::dynamic(d->copyList, [impl] { impl->renderCopyList(); });
+  d->message =
+      wrapped("Wybierz miejsce zapisania kopii. Oryginał pozostanie bez zmian.");
   gtk_box_append(GTK_BOX(d->s.body), d->message);
   d->destinationLabel =
-      wrapped(duplicates ? "Katalog do przeszukania nie został wybrany"
-                         : "Miejsce zapisu nie zostało wybrane",
-              "prism-card");
+      wrapped("Miejsce zapisu nie zostało wybrane", "prism-card");
   gtk_label_set_selectable(GTK_LABEL(d->destinationLabel), TRUE);
   gtk_box_append(GTK_BOX(d->s.body), d->destinationLabel);
-  if (duplicates) {
-    Table::Options options;
-    options.headers = {"Plik / pełna ścieżka", "Rozmiar / MD5"};
-    options.widths = {0, 300};
-    options.expandColumn = 0;
-    options.sortable = false;
-    d->table = std::make_unique<Table>(options);
-    Ui::accessible(d->table->view(), "Grupy duplikatów i ścieżki plików");
-    auto *card = Gx::vbox();
-    Gx::addClass(card, "prism-card");
-    gtk_widget_set_vexpand(card, TRUE);
-    gtk_box_append(GTK_BOX(card), d->table->widget());
-    gtk_box_append(GTK_BOX(d->s.body), card);
-    d->table->selectionChanged = [impl] { impl->updateSelection(); };
-  } else {
-    auto *filler = Gx::vbox();
-    gtk_widget_set_vexpand(filler, TRUE);
-    gtk_box_append(GTK_BOX(d->s.body), filler);
-  }
+  auto *filler = Gx::vbox();
+  gtk_widget_set_vexpand(filler, TRUE);
+  gtk_box_append(GTK_BOX(d->s.body), filler);
   d->progress = gtk_progress_bar_new();
   gtk_widget_set_visible(d->progress, FALSE);
   gtk_box_append(GTK_BOX(d->s.body), d->progress);
   auto *row = actionRow();
-  d->choose = Ui::button("folder",
-                         duplicates ? "&Wybierz katalog" : "&Wybierz miejsce",
-                         {}, [impl] {
-                           if (impl->searching)
-                             impl->search();
-                           else
-                             impl->chooseDestination();
-                         });
+  d->choose = Ui::button("folder", "&Wybierz miejsce", {},
+                         [impl] { impl->chooseDestination(); });
   gtk_box_append(GTK_BOX(row), d->choose);
-  if (duplicates) {
-    d->startButton = Ui::button("search", "&Rozpocznij wyszukiwanie", {}, [impl] {
-      if (!impl->root.isEmpty())
-        impl->searchIn(impl->root);
-    });
-    Gx::addClass(d->startButton, "suggested");
-    gtk_box_append(GTK_BOX(row), d->startButton);
-  }
   gtk_box_append(GTK_BOX(row), spacer());
-  d->action = Ui::button(duplicates ? "trash" : "copyFiles",
-                         duplicates ? "Do &kosza" : "&Zapisz kopię", {}, [impl] {
-                           if (impl->searching)
-                             impl->removeSelected();
-                           else
-                             impl->copy();
-                         });
-  Gx::addClass(d->action, duplicates ? "destructive" : "suggested");
+  d->action =
+      Ui::button("copyFiles", "&Zapisz kopię", {}, [impl] { impl->copy(); });
+  Gx::addClass(d->action, "suggested");
   gtk_widget_set_sensitive(d->action, FALSE);
   gtk_box_append(GTK_BOX(row), d->action);
   d->cancelButton = Ui::button({}, "&Anuluj", {}, [impl] {
@@ -1497,18 +1332,7 @@ FileOpsDialog::FileOpsDialog(const QString &photo, bool duplicates,
   });
   gtk_box_append(GTK_BOX(row), d->cancelButton);
   gtk_box_append(GTK_BOX(d->s.body), row);
-  if (duplicates) {
-    // The library's current folder is the natural first candidate.
-    const bool ready = !d->root.isEmpty() && QFileInfo(d->root).isDir();
-    if (!ready)
-      d->root.clear();
-    else
-      Ui::literal(d->destinationLabel, d->root);
-    gtk_widget_set_sensitive(d->startButton, ready);
-  }
-  gtk_window_set_focus(d->s.window, duplicates && !d->root.isEmpty()
-                                        ? d->startButton
-                                        : d->choose);
+  gtk_window_set_focus(d->s.window, d->choose);
   QObject::connect(&d->watcher, &QFutureWatcher<FileResult>::finished, impl,
                    [impl] { impl->finished(); });
 }
@@ -1518,7 +1342,6 @@ FileOpsDialog::~FileOpsDialog() {
   closed = {};
   d->setBusy(false);
   d->pool.waitForDone();
-  d->table.reset();
   gtk_window_destroy(d->s.window);
 }
 void FileOpsDialog::cancelForShutdown() {
@@ -1531,34 +1354,19 @@ void FileOpsDialog::present() { gtk_window_present(d->s.window); }
 void FileOpsDialog::hide() {
   gtk_widget_set_visible(GTK_WIDGET(d->s.window), FALSE);
 }
-bool FileOpsDialog::searching() const { return d->searching; }
 bool FileOpsDialog::active() const { return d->active; }
-bool FileOpsDialog::canStart() const {
-  return d->startButton && gtk_widget_get_sensitive(d->startButton);
-}
-void FileOpsDialog::selectFolderForTest(const QString &path) {
-  if (d->searching)
-    d->selectRoot(path);
-}
-void FileOpsDialog::startForTest() {
-  if (canStart())
-    g_signal_emit_by_name(d->startButton, "clicked");
-}
 QString FileOpsDialog::messageText() const {
   return Ui::sourceText(d->message);
 }
 void FileOpsDialog::setDestinationForTest(const QString &path) {
-  if (d->searching)
-    d->searchIn(path);
-  else
-    d->setDestination(path);
+  d->setDestination(path);
 }
 void FileOpsDialog::runForTest() {
-  if (!d->searching && !d->destination.isEmpty())
+  if (!d->destination.isEmpty())
     d->copy();
 }
 void FileOpsDialog::setSources(const QStringList &value) {
-  if (d->active || d->searching)
+  if (d->active)
     return;
   d->sources = value;
   d->sources.removeDuplicates();

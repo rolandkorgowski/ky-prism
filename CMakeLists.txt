@@ -144,7 +144,7 @@ prism_harden(prism_engine ${PRISM_WERROR_FLAG})
 # distribution, so they are not promoted to errors here.
 add_library(prism_gtk STATIC
  src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
- src/gtk/dialogs.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
+ src/gtk/dialogs.cpp src/gtk/duplicates.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
  src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp
  src/gtk/video_view.cpp src/gtk/video_player.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
