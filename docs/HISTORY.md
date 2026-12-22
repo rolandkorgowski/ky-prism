@@ -3,6 +3,32 @@
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
 
+## Po 0.19.2 — program znikał podczas przewijania folderu ze zdjęciami HEIC/AVIF
+
+- Zgłoszenie: program zaciął się i wyłączył podczas przeglądania dużego
+  folderu zdjęć i filmów. Dziennik systemu miał z tej chwili jeden wpis:
+  `libheif/bitstream.cc:171: BitstreamRange … 'success'`, czyli `abort()`.
+- Przyczyna: przewinięcie i zmiana zdjęcia anulują dekodowanie. Nasze źródło
+  plików (`RasterSource`) odmawiało wtedy także przesunięcia pozycji (`seek`).
+  libheif zakłada (`assert`), że przesunięcie wewnątrz pliku zawsze się udaje,
+  i kończył cały program. Błąd odczytu (`read`) libheif obsługuje poprawnie.
+- Odtworzenie bez okna: anulowanie przy kolejnych odczytach i przesunięciach
+  pliku AVIF 3000×2000. Przed poprawką 23 z 372 miejsc przy otwieraniu zdjęcia
+  i 23 z 399 sprawdzonych przy miniaturze kończyły program.
+- Poprawka: anulowane źródło nadal przesuwa pozycję, a zatrzymuje się na
+  najbliższym odczycie. Przesunięcie poza plik jest nadal błędem.
+- 1 600 celowo uszkodzonych plików AVIF (ucięte albo ze zmienionym nagłówkiem):
+  żaden nie kończy programu.
+- Testy: `formats` anuluje miniaturę i otwieranie AVIF (oraz HEIC, gdy jest
+  koder HEVC) przy każdym odczycie i przesunięciu; `raster_source` sprawdza
+  samo źródło. Ze starym kodem oba nie przechodzą, a `formats` kończy się tym
+  samym komunikatem libheif.
+- Pamięć (`allocator.h`, tylko glibc): dekodery oddają bufory po kilka MiB
+  z około 30 wątków, a glibc zatrzymywał je w procesie. W teście bez okna
+  (zdjęcia 12 i 48 Mpx, szybkie przewijanie, 22 s) wolnej, lecz niezwróconej
+  pamięci było 1,7 GiB, z 4 arenami i progiem `mmap` 1 MiB jest 0,1 GiB, przy
+  tej samej liczbie wykonanych zadań. Szczyt pamięci spadł z 5,0 do 3,7 GiB.
+
 ## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał

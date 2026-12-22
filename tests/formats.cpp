@@ -54,6 +54,51 @@ bool save(const VImage &image, const QString &path, vips::VOption *options) {
     return false;
   }
 }
+// Cancels the thumbnail and the opening of `path` at every single read and
+// seek of its source in turn. libheif asserts that a seek succeeds: when a
+// cancellation made it fail, the whole program was aborted (scrolling past a
+// HEIC photo at the wrong moment). Reaching the end is the test.
+int cancelAnywhere(const QString &path) {
+  struct Stop {
+    int calls = 0, at = 0;
+    std::shared_ptr<std::atomic_bool> token;
+  } stop;
+  g_object_unref(vips_source_custom_new()); // registers the signals
+  const guint signals[] = {
+      g_signal_lookup("read", VIPS_TYPE_SOURCE_CUSTOM),
+      g_signal_lookup("seek", VIPS_TYPE_SOURCE_CUSTOM)};
+  gulong hooks[2];
+  for (int i = 0; i < 2; ++i)
+    hooks[i] = g_signal_add_emission_hook(
+        signals[i], 0,
+        +[](GSignalInvocationHint *, guint, const GValue *, gpointer data) {
+          auto *s = static_cast<Stop *>(data);
+          if (++s->calls == s->at)
+            s->token->store(true);
+          return gboolean(TRUE);
+        },
+        &stop, nullptr);
+  int cancelled = 0;
+  for (bool whole : {false, true})
+    for (stop.at = 1; stop.at < 5000; ++stop.at) {
+      stop.calls = 0;
+      stop.token = std::make_shared<std::atomic_bool>(false);
+      try {
+        if (whole)
+          Document().open(path, {}, stop.token, {}, 256);
+        else
+          decodeThumbnail(path, 64, stop.token);
+      } catch (const std::exception &) {
+        vips_error_clear();
+      }
+      if (stop.calls < stop.at)
+        break; // finished before the cancellation: every point is covered
+      ++cancelled;
+    }
+  for (int i = 0; i < 2; ++i)
+    g_signal_remove_emission_hook(signals[i], hooks[i]);
+  return cancelled;
+}
 QImage photo(Document &doc) {
   return QImage::fromData(doc.encodePng(1 << 20));
 }
@@ -282,6 +327,7 @@ int main(int argc, char **argv) {
                  ->set("Q", 90))) {
       // Upright pixels with a stale EXIF orientation, as an iPhone HEIC has.
       turned("AVIF", avif, true, skipped);
+      check(cancelAnywhere(avif) > 20, "AVIF cancelled at every read and seek");
       const QString alpha = dir + "/alpha.avif";
       auto rgba = landscape().bandjoin(
           VImage::black(32, 32).join(VImage::black(32, 32) + 255,
@@ -326,9 +372,10 @@ int main(int argc, char **argv) {
     const QString heic = dir + "/IMG_0001.HEIC";
     if (save(rotated, heic,
              VImage::option()->set("compression", VIPS_FOREIGN_HEIF_COMPRESSION_HEVC)
-                 ->set("Q", 90)))
+                 ->set("Q", 90))) {
       turned("HEIC", heic, true, skipped);
-    else
+      check(cancelAnywhere(heic) > 20, "HEIC cancelled at every read and seek");
+    } else
       skipped << "HEIC (brak kodera HEVC, np. x265)";
   } else
     skipped << "HEIC/AVIF (libvips bez libheif)";

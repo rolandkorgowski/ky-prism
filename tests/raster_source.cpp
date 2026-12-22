@@ -35,6 +35,29 @@ int main(int argc, char **argv) {
   try {
     QTemporaryDir tmp;
     auto token = std::make_shared<std::atomic_bool>(false);
+    {
+      // A cancelled source stops reading but still seeks: libheif aborts the
+      // program when a seek inside the file fails.
+      const auto name = tmp.path() + "/plain.bin";
+      QFile file(name);
+      check(file.open(QIODevice::WriteOnly) &&
+                file.write(QByteArray(4096, 'x')) == 4096,
+            "plain fixture");
+      file.close();
+      auto stop = std::make_shared<std::atomic_bool>(false);
+      RasterSource source(name, stop);
+      char bytes[16];
+      check(vips_source_read(source.get(), bytes, sizeof bytes) > 0,
+            "source reads before a cancellation");
+      stop->store(true);
+      check(vips_source_seek(source.get(), 2000, SEEK_SET) == 2000,
+            "a cancelled source still seeks");
+      check(vips_source_seek(source.get(), 5000, SEEK_SET) < 0,
+            "no seek past the end");
+      check(vips_source_read(source.get(), bytes, sizeof bytes) < 0,
+            "a cancelled source stops reading");
+      vips_error_clear();
+    }
     for (bool wide : {false, true}) {
       auto name = tmp.path() + (wide ? "/big.tif" : "/classic.fff");
       auto image =

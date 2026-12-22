@@ -185,8 +185,10 @@ RasterSource::RasterSource(const QString &path,
                                    int whence, void *p) -> gint64 {
                      auto &s = *static_cast<Input *>(p);
                      std::lock_guard guard(s.mutex);
-                     if (s.stopped())
-                       return -1;
+                     // Never fails because of a cancellation: libheif
+                     // asserts that a seek inside the file succeeds and
+                     // would abort the whole program. The next read stops
+                     // the decoder, and every decoder handles that.
                      qint64 base = whence == SEEK_SET   ? 0
                                    : whence == SEEK_CUR ? s.position
                                    : whence == SEEK_END ? s.size

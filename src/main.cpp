@@ -1,3 +1,4 @@
+#include "allocator.h"
 #include "localized_widgets.h"
 #include "language_button.h"
 #include "browser_history.h"
@@ -1746,6 +1747,7 @@ private:
   }
 };
 int main(int argc, char **argv) {
+  tuneAllocator();
   QString cacheRoot = qEnvironmentVariable(
       "PRISM_CACHE_DIR",
       qEnvironmentVariable("XDG_CACHE_HOME", QDir::homePath() + "/.cache") +

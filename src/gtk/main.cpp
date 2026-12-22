@@ -1,5 +1,6 @@
 // ky-prism — GTK 4 front end.
 #include "gtkbase.h"
+#include "allocator.h"
 #include "document.h"
 #include "language.h"
 #include "nvjpeg_backend.h"
@@ -18,6 +19,7 @@
 #include <vips/vips8>
 
 int main(int argc, char **argv) {
+  tuneAllocator();
   const QString cacheRoot = qEnvironmentVariable(
       "PRISM_CACHE_DIR",
       qEnvironmentVariable("XDG_CACHE_HOME", QDir::homePath() + "/.cache") +
