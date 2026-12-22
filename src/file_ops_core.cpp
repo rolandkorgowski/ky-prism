@@ -434,8 +434,7 @@ bool copyName(const QString &path) {
   return copy.match(QFileInfo(path).completeBaseName()).hasMatch();
 }
 FileStamp stampOf(const struct stat &st) {
-  return {quint64(st.st_dev),         quint64(st.st_ino),
-          qint64(st.st_size),         qint64(st.st_mtim.tv_sec),
+  return {qint64(st.st_size), qint64(st.st_mtim.tv_sec),
           qint64(st.st_mtim.tv_nsec), qint64(st.st_ctim.tv_sec),
           qint64(st.st_ctim.tv_nsec)};
 }

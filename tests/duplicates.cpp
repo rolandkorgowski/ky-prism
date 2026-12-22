@@ -124,7 +124,7 @@ void compareWithDisk(const DuplicateScan &scan, const Groups &expected,
 
 // ------------------------------------------------------------- fixtures ---
 QByteArray photograph(int seed) {
-  const int w = 480, h = 320;
+  const int w = 320, h = 240;
   std::vector<uchar> pixels(size_t(w * h * 3));
   QRandomGenerator noise(quint32(seed) + 1);
   for (int y = 0; y < h; ++y)
@@ -133,13 +133,13 @@ QByteArray photograph(int seed) {
         pixels[size_t((y * w + x) * 3 + c)] = uchar(std::clamp(
             128 + 90 * std::sin((x * (c + 1) + seed * 37) / 60.0) *
                       std::cos(y / (30.0 + seed)) +
-                double(noise.bounded(24)),
+                double(noise.bounded(12)),
             0.0, 255.0));
   auto image = vips::VImage::new_from_memory(pixels.data(), pixels.size(), w, h, 3,
                                              VIPS_FORMAT_UCHAR);
   void *data = nullptr;
   size_t size = 0;
-  image.write_to_buffer(".jpg[Q=88]", &data, &size);
+  image.write_to_buffer(".jpg[Q=80]", &data, &size);
   QByteArray bytes(static_cast<const char *>(data), qsizetype(size));
   g_free(data);
   return bytes;
@@ -151,16 +151,16 @@ QByteArray film(const QString &directory, int seed) {
     QProcess encoder;
     encoder.start(ffmpeg,
                   {"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
-                   QString("testsrc2=size=320x240:rate=25:duration=%1").arg(seed + 1),
+                   QString("testsrc2=size=160x120:rate=25:duration=%1").arg(seed + 1),
                    "-c:v", "mpeg4", "-q:v", "6", path});
     if (encoder.waitForFinished(60000) && !encoder.exitCode() &&
-        QFileInfo(path).size() > 40000)
+        QFileInfo(path).size() > 10000)
       return read(path);
   }
   // No ffmpeg here: the boxes of an MP4 around other bytes.
   std::cout << "bez ffmpeg: film zastępczy" << std::endl;
   QByteArray bytes("\0\0\0\x18" "ftypisom\0\0\2\0isommp41", 24);
-  QByteArray body(90000 + seed * 1000, char('a' + seed));
+  QByteArray body(30000 + seed * 1000, char('a' + seed));
   const quint32 size = quint32(body.size()) + 8;
   for (int shift = 24; shift >= 0; shift -= 8)
     bytes += char((size >> shift) & 0xff);
@@ -170,7 +170,7 @@ QByteArray film(const QString &directory, int seed) {
 // `deep`: different only in the middle, past the 16 KiB read first.
 QByteArray variant(const QByteArray &base, bool isFilm, int number, bool deep) {
   const auto mark = QByteArray::number(number).rightJustified(12, '0');
-  const QByteArray padding(20000, 'p');
+  const QByteArray padding(17000, 'p');
   const QByteArray text = deep ? padding + mark + padding : mark + padding;
   if (isFilm) { // a "free" box at the end
     const quint32 size = quint32(text.size()) + 8;
@@ -255,12 +255,15 @@ int main(int argc, char **argv) {
     // The fixtures are what they claim to be.
     check(vips::VImage::new_from_file(
               QFile::encodeName(root + "/2024/IMG_0.jpg").constData())
-                  .width() == 480,
+                  .width() == 320,
           "the photographs can be read");
 
     // --- the search against the separate count ---
     auto before = contents(root);
     const auto expected = groupsOf(before);
+    qint64 volume = 0;
+    for (auto file = before.begin(); file != before.end(); ++file)
+      volume += QFileInfo(file.key()).size();
     check(before.size() == files && expected.size() == wantedGroups &&
               totals(expected, films, -1).copies == wantedCopies,
           "the separate count knows the set");
@@ -285,7 +288,8 @@ int main(int argc, char **argv) {
         continue;
       const auto change = [&](const QString &path, int how) {
         const auto was = statOf(path);
-        auto bytes = read(path);
+        const auto original = read(path);
+        auto bytes = original;
         const auto middle = bytes.size() / 2;
         bytes[middle] = char(bytes.at(middle) ^ 1);
         if (how == 0) { // same size and time, one other bit
@@ -300,6 +304,11 @@ int main(int argc, char **argv) {
         } else if (how == 2) { // longer
           bytes += "x";
           write(path, bytes);
+        } else if (how == 3) { // written anew with the same bytes: not what
+                               // was agreed to, whatever a comparison says
+          touched.insert(path);
+          write(path, original);
+          return;
         } else { // gone
           check(QFile::remove(path), "delete");
           after.remove(path);
@@ -311,8 +320,11 @@ int main(int argc, char **argv) {
       };
       // By turns a chosen copy and the copy that was to stay.
       const bool staying = kind % 2;
-      change(group.paths.at(staying ? 0 : 1), (kind / 2) % 4);
-      if (staying) // nothing vouches for the others now: they must not move
+      const int how = (kind / 2) % 5;
+      change(group.paths.at(staying ? 0 : 1), how);
+      // Nothing vouches for the others now: they must not move. The same bytes
+      // written anew still do.
+      if (staying && how != 3)
         for (const auto &path : group.paths)
           spoiled.insert(path);
       ++kind;
@@ -390,7 +402,8 @@ int main(int argc, char **argv) {
     check(QSet<QByteArray>(last.cbegin(), last.cend()) == onDisk &&
               last.size() == onDisk.size(),
           "every photograph and film is there exactly once, none was lost");
-    std::cout << "duplicates: " << files << " plików, " << wantedGroups << " grup, "
+    std::cout << "duplicates: " << files << " plików ("
+              << volume / 1000000 << " MB), " << wantedGroups << " grup, "
               << wantedCopies << " duplikatów; przygotowanie " << prepared
               << " ms, wyszukiwanie " << searched << " ms, kosz (" << moving.size()
               << ") " << moved << " ms" << std::endl;

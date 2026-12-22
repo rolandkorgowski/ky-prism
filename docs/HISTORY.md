@@ -9,7 +9,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   osobno zdjęcia i filmy. Liczby są liczone z grup na liście, w podpowiedzi
   także co do bajta. Duplikat to kopia ponad tę jedną, która zostaje.
 - O tym, czy to zdjęcie, czy film, decyduje zawartość, a nie nazwa pliku.
-- Każda kopia ma zapamiętany stan z chwili odczytu (rozmiar, czasy, numer
+- Każda kopia ma zapamiętany stan z chwili odczytu (rozmiar i czasy zmian
   pliku). Przed pytaniem o kosz program sprawdza zaznaczone grupy na dysku.
   Gdy coś się zmieniło, nie pyta, tylko poprawia listę i liczby.
 - Pytanie podaje zdjęcia, filmy i razem, a pod spodem pliki „do kosza” i te,

@@ -7,9 +7,10 @@
 #include <QStringList>
 #include <atomic>
 #include <memory>
-// A file as it was read. Its bytes are the same while all of this is.
+// A file as it was read. Its bytes are the same while all of this is. The
+// inode is left out: FAT and exFAT give a file a new one whenever the system
+// reads its entry again. A replaced file shows in the time of the last change.
 struct FileStamp {
-  quint64 device = 0, inode = 0;
   qint64 size = 0, modSec = 0, modNsec = 0, changeSec = 0, changeNsec = 0;
   qint64 modified() const { return modSec * 1000 + modNsec / 1000000; }
   bool operator==(const FileStamp &) const = default;
