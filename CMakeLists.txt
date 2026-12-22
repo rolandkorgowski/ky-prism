@@ -178,7 +178,7 @@ prism_harden(prism-gtk-test -Wno-deprecated-declarations)
 add_test(NAME gtk_ui COMMAND prism-gtk-test)
 # Label "display": drives a real window on the session's compositor. It is part
 # of `./run.sh test` but never a gate for installation (ctest -LE display).
-set_tests_properties(gtk_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS display
+set_tests_properties(gtk_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS display
  ENVIRONMENT "PRISM_JPEG_BACKEND=cpu;PRISM_LANGUAGE=pl;PRISM_UI_OPACITY=")
 # The video player without a window: colours, rotation, seeking, the end,
 # broken files, and fast open/close cycles leaving nothing behind. Once with

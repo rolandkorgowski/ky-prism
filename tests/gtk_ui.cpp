@@ -57,26 +57,54 @@ void check(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
 }
-void pump(int milliseconds) {
+// A window that nobody can see (covered, another workspace) gets no frames from
+// the desktop, so whatever ends with a frame does not end. Somebody uses this
+// computer: that time does not count, three minutes in the whole test at most.
+bool outOfSight() {
+  GList *all = gtk_window_list_toplevels();
+  bool hidden = false;
+  for (GList *l = all; l && !hidden; l = l->next) {
+    auto *surface = gtk_widget_get_mapped(GTK_WIDGET(l->data))
+                        ? gtk_native_get_surface(GTK_NATIVE(l->data))
+                        : nullptr;
+    hidden = surface && GDK_IS_TOPLEVEL(surface) &&
+             (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) &
+              GDK_TOPLEVEL_STATE_SUSPENDED);
+  }
+  g_list_free(all);
+  return hidden;
+}
+qint64 unseenLeft = 180000;
+// Runs the main loop until `done` or until `milliseconds` of time in sight.
+// Returns the time out of sight.
+qint64 run(int milliseconds, const std::function<bool()> &done = {}) {
   QElapsedTimer timer;
   timer.start();
-  while (timer.elapsed() < milliseconds) {
+  qint64 unseen = 0, last = 0;
+  while (!(done && done()) && timer.elapsed() - unseen < milliseconds) {
     while (g_main_context_iteration(nullptr, FALSE)) {
     }
     g_usleep(2000);
+    const qint64 now = timer.elapsed(), step = now - last;
+    last = now;
+    if (unseenLeft > 0 && outOfSight()) {
+      if (!unseen)
+        std::cout << "gtk ui: the test window is out of sight, waiting"
+                  << std::endl;
+      unseen += step;
+      unseenLeft -= step;
+    }
   }
+  return unseen;
 }
+void pump(int milliseconds) { run(milliseconds); }
 void waitFor(const std::function<bool()> &done, const char *what,
              int timeout = 15000) {
-  QElapsedTimer timer;
-  timer.start();
-  while (!done() && timer.elapsed() < timeout) {
-    while (g_main_context_iteration(nullptr, FALSE)) {
-    }
-    g_usleep(2000);
-  }
+  const qint64 unseen = run(timeout, done);
   if (!done())
-    throw std::runtime_error(std::string("timeout: ") + what);
+    throw std::runtime_error(
+        std::string("timeout: ") + what +
+        (unseen || outOfSight() ? " (the test window was out of sight)" : ""));
 }
 // Composite a widget exactly as GTK draws it and return the pixels.
 QImage render(GtkWidget *widget) {

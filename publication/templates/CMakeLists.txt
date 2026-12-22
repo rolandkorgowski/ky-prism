@@ -142,7 +142,7 @@ if(BUILD_TESTING)
   add_test(NAME gtk_ui COMMAND prism-gtk-test)
   # Label "display": a real window on the session's compositor. The installer
   # excludes it (ctest -LE display); run `ctest -L display` to exercise it.
-  set_tests_properties(gtk_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS display
+  set_tests_properties(gtk_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS display
     ENVIRONMENT "PRISM_JPEG_BACKEND=cpu;PRISM_LANGUAGE=pl;PRISM_UI_OPACITY=")
   # Engine tests: no widget toolkit.
   function(prism_engine_test name)
