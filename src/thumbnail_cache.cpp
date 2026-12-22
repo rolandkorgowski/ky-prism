@@ -266,6 +266,8 @@ QImage decodeThumbnail(const QString &path, int edge,
   }
   if (embeddedOnly)
     return {};
+  // libheif decodes the whole picture in one step that cannot be stopped.
+  cancelled(token);
   // A source object keeps square brackets and shell metacharacters literal.
   auto source = raster->get();
   if (vips_source_rewind(source))

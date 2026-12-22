@@ -58,6 +58,48 @@ int main(int argc, char **argv) {
             "a cancelled source stops reading");
       vips_error_clear();
     }
+    {
+      // HEIC/AVIF ("ftyp"): libheif aborts the program on some failed reads,
+      // so once open the source never fails, whatever happens to the work
+      // or to the file. Reading it in is where a failure shows.
+      const auto name = tmp.path() + "/photo.heic";
+      QByteArray bytes("\0\0\0\x18" "ftypheic", 12);
+      for (int i = 0; bytes.size() < 3000000; ++i)
+        bytes.append(char(i * 7));
+      QFile file(name);
+      check(file.open(QIODevice::WriteOnly) &&
+                file.write(bytes) == bytes.size(),
+            "ftyp fixture");
+      file.close();
+      auto stop = std::make_shared<std::atomic_bool>(false);
+      RasterSource source(name, stop);
+      stop->store(true);
+      check(QFile::resize(name, 0), "file cut short after opening");
+      QByteArray got(bytes.size(), 0);
+      qint64 done = 0;
+      while (done < got.size()) {
+        const auto n = vips_source_read(source.get(), got.data() + done,
+                                        size_t(got.size() - done));
+        if (n <= 0)
+          break;
+        done += n;
+      }
+      check(done == bytes.size() && got == bytes,
+            "a cancelled HEIC source still reads every byte");
+      check(vips_source_seek(source.get(), 2999999, SEEK_SET) == 2999999,
+            "a cancelled HEIC source still seeks");
+      check(file.open(QIODevice::WriteOnly) &&
+                file.write(bytes) == bytes.size(),
+            "ftyp fixture again");
+      file.close();
+      bool refused = false;
+      try {
+        RasterSource cancelledSource(name, stop);
+      } catch (const std::runtime_error &) {
+        refused = true;
+      }
+      check(refused, "a cancelled HEIC is not read in");
+    }
     for (bool wide : {false, true}) {
       auto name = tmp.path() + (wide ? "/big.tif" : "/classic.fff");
       auto image =

@@ -16,6 +16,8 @@ struct Input {
   int fd = -1;
   qint64 size = 0, position = 0, patchOffset = 0;
   QByteArray patch;
+  // HEIC/HEIF/AVIF: the complete file, see loadWhole(). Empty for the rest.
+  std::unique_ptr<char[]> whole;
   std::mutex mutex;
   std::shared_ptr<std::atomic_bool> cancel;
   ~Input() {
@@ -134,6 +136,38 @@ void prepare(Input &in, bool &rendered, bool &rgbPreview, bool &skipped) {
          table.constData() + countBytes + count * entryBytes,
          size_t(nextBytes));
 }
+// libheif asserts, so aborts the whole program, when some of its reads and
+// seeks fail: a seek inside the file, the type of a "uuid" box, an item kept
+// in the "idat" box (as iPhones write). A cancelled thumbnail, an unplugged
+// disk or a file cut short must therefore never show inside libheif. Such a
+// file (ISO BMFF: "ftyp" at byte 4) is read completely first, where a failure
+// is an ordinary error, and served from memory afterwards.
+void loadWhole(Input &in) {
+  if (in.size < 12)
+    return;
+  char head[8];
+  ssize_t n;
+  do {
+    n = ::pread(in.fd, head, sizeof head, 0);
+  } while (n < 0 && errno == EINTR);
+  if (n != ssize_t(sizeof head) || std::memcmp(head + 4, "ftyp", 4) != 0)
+    return;
+  if (in.size > 512LL * 1024 * 1024)
+    throw std::runtime_error("Plik HEIC/AVIF jest większy niż 512 MiB.");
+  std::unique_ptr<char[]> bytes(new char[size_t(in.size)]);
+  for (qint64 done = 0; done < in.size;) {
+    if (in.stopped())
+      throw std::runtime_error("Anulowano");
+    n = ::pread(in.fd, bytes.get() + done,
+                size_t(std::min<qint64>(in.size - done, 1024 * 1024)), done);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      throw std::runtime_error("Nie można odczytać całego pliku.");
+    done += n;
+  }
+  in.whole = std::move(bytes);
+}
 } // namespace
 RasterSource::RasterSource(const QString &path,
                            const std::shared_ptr<std::atomic_bool> &cancel) {
@@ -145,7 +179,9 @@ RasterSource::RasterSource(const QString &path,
       st.st_size < 0)
     throw std::runtime_error("Nie można otworzyć źródła obrazu");
   input->size = st.st_size;
-  prepare(*input, renderedTiff, rgbPreview, skippedLayers);
+  loadWhole(*input);
+  if (!input->whole)
+    prepare(*input, renderedTiff, rgbPreview, skippedLayers);
   auto source = vips_source_custom_new();
   if (!source)
     throw std::bad_alloc();
@@ -159,11 +195,16 @@ RasterSource::RasterSource(const QString &path,
                       void *p) -> gint64 {
         auto &s = *static_cast<Input *>(p);
         std::lock_guard guard(s.mutex);
-        if (s.stopped() || requested < 0)
+        if (requested < 0 || (!s.whole && s.stopped()))
           return -1;
         auto count = std::min<qint64>(requested, s.size - s.position);
         if (!count)
           return 0;
+        if (s.whole) {
+          std::memcpy(buffer, s.whole.get() + s.position, size_t(count));
+          s.position += count;
+          return count;
+        }
         ssize_t n;
         do {
           n = pread(s.fd, buffer, size_t(count), s.position);
@@ -185,10 +226,7 @@ RasterSource::RasterSource(const QString &path,
                                    int whence, void *p) -> gint64 {
                      auto &s = *static_cast<Input *>(p);
                      std::lock_guard guard(s.mutex);
-                     // Never fails because of a cancellation: libheif
-                     // asserts that a seek inside the file succeeds and
-                     // would abort the whole program. The next read stops
-                     // the decoder, and every decoder handles that.
+                     // Not refused after a cancellation; the next read is.
                      qint64 base = whence == SEEK_SET   ? 0
                                    : whence == SEEK_CUR ? s.position
                                    : whence == SEEK_END ? s.size

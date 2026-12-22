@@ -406,6 +406,10 @@ Info Document::open(const QString &path, const QString &profile,
                 .arg(decoder.imgdata.other.shutter)
                 .arg(decoder.imgdata.other.aperture)
                 .arg(decoder.imgdata.other.focal_len);
+    // The pixels were copied: up to 2 GiB of the decoder's own buffers must
+    // not stay through the preview and tile passes below.
+    mem.reset();
+    rawDecoder.reset();
   } else {
     if (!raster)
       raster = std::make_unique<RasterSource>(path, cancel);
@@ -438,6 +442,8 @@ Info Document::open(const QString &path, const QString &profile,
       // libheif decodes the whole picture on the first pixel read; doing it
       // here turns a missing codec plugin into a message instead of failed
       // tiles. The decoded picture stays with the loader for later reads.
+      if (cancel->load())
+        fail("Anulowano");
       try {
         (void)source.extract_area(0, 0, 1, 1).avg();
       } catch (const vips::VError &e) {

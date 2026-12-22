@@ -15,14 +15,23 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Odtworzenie bez okna: anulowanie przy kolejnych odczytach i przesunięciach
   pliku AVIF 3000×2000. Przed poprawką 23 z 372 miejsc przy otwieraniu zdjęcia
   i 23 z 399 sprawdzonych przy miniaturze kończyły program.
-- Poprawka: anulowane źródło nadal przesuwa pozycję, a zatrzymuje się na
-  najbliższym odczycie. Przesunięcie poza plik jest nadal błędem.
+- Poprawka 1 (`fc52c5e`): anulowane źródło nadal przesuwa pozycję, a zatrzymuje
+  się na najbliższym odczycie. Okazała się niepełna.
+- Poprawka 2: libheif zakłada też udany odczyt typu bloku `uuid` i danych
+  z bloku `idat` (tak zapisują zdjęcia iPhone'y). Anulowanie, odłączony dysk
+  albo ucięty plik nadal mogły więc zakończyć program. Plik HEIC/HEIF/AVIF
+  (`ftyp`) jest teraz najpierw czytany w całości do pamięci, kawałkami po
+  1 MiB, z możliwością anulowania i limitem 512 MiB. Błąd odczytu jest wtedy
+  zwykłym komunikatem, a libheif dostaje dane, które nie mogą zniknąć.
 - 1 600 celowo uszkodzonych plików AVIF (ucięte albo ze zmienionym nagłówkiem):
   żaden nie kończy programu.
-- Testy: `formats` anuluje miniaturę i otwieranie AVIF (oraz HEIC, gdy jest
-  koder HEVC) przy każdym odczycie i przesunięciu; `raster_source` sprawdza
-  samo źródło. Ze starym kodem oba nie przechodzą, a `formats` kończy się tym
-  samym komunikatem libheif.
+- Testy: `formats` bierze AVIF (oraz HEIC, gdy jest koder HEVC) z blokiem
+  `uuid` i przy każdym odczycie i przesunięciu po kolei anuluje pracę albo
+  ucina plik, jak przy odłączeniu dysku. `raster_source` sprawdza samo źródło.
+  Bez poprawki 1 `formats` kończył się komunikatem ze zgłoszenia, bez
+  poprawki 2 komunikatem `box.cc:279 … BoxHeader::parse_header`.
+- RAW: bufory LibRaw (do 2 GiB) są zwalniane zaraz po skopiowaniu pikseli,
+  a nie dopiero po przygotowaniu podglądu.
 - Pamięć (`allocator.h`, tylko glibc): dekodery oddają bufory po kilka MiB
   z około 30 wątków, a glibc zatrzymywał je w procesie. W teście bez okna
   (zdjęcia 12 i 48 Mpx, szybkie przewijanie, 22 s) wolnej, lecz niezwróconej

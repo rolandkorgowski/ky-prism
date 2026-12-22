@@ -681,5 +681,7 @@
   "Następny otwarty film zacznie się sam": "The next video you open starts on its own",
   "Autoodtwarzanie filmów: włączone — następny film zacznie się sam.": "Video autoplay: on — the next video starts on its own.",
   "Autoodtwarzanie filmów: wyłączone — film rusza Spacją lub kliknięciem.": "Video autoplay: off — a video starts with Space or a click.",
-  "Włączone (domyślnie): filmy są w bibliotece i przy\nstrzałkach, z miniaturą i czasem, i grają w oknie.\nWyłączone: tylko zdjęcia; program nie uruchamia\nffmpeg ani GStreamera.": "On (default): videos are in the library and on the\narrows, with a thumbnail and duration, and play in the window.\nOff: photos only; the program never starts\nffmpeg or GStreamer."
+  "Włączone (domyślnie): filmy są w bibliotece i przy\nstrzałkach, z miniaturą i czasem, i grają w oknie.\nWyłączone: tylko zdjęcia; program nie uruchamia\nffmpeg ani GStreamera.": "On (default): videos are in the library and on the\narrows, with a thumbnail and duration, and play in the window.\nOff: photos only; the program never starts\nffmpeg or GStreamer.",
+  "Plik HEIC/AVIF jest większy niż 512 MiB.": "The HEIC/AVIF file is larger than 512 MiB.",
+  "Nie można odczytać całego pliku.": "Cannot read the whole file."
 }
