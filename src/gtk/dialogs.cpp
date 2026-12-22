@@ -6,6 +6,7 @@
 #include "language.h"
 #include "library_pane.h"
 #include "local_path.h"
+#include "path_probe.h"
 #include "table.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
@@ -20,7 +21,9 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QtConcurrent>
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 int shellCount = 0;
@@ -331,6 +334,12 @@ void chooseSaveFile(GtkWindow *parent, const QString &title,
 
 // ------------------------------------------------------- photo chooser ---
 namespace {
+struct Chooser;
+// Closed choosers whose workers have not finished yet.
+std::vector<Chooser *> &closingChoosers() {
+  static std::vector<Chooser *> all;
+  return all;
+}
 struct Chooser : QObject {
   Shell s;
   ThumbnailCache cache;
@@ -344,7 +353,8 @@ struct Chooser : QObject {
   Chooser() : cache(this) {}
   ~Chooser() override { g_clear_object(&texture); }
   void browse(const QString &directory) {
-    if (!validLocalPath(directory) || !QFileInfo(directory).isDir())
+    if (!validLocalPath(directory) ||
+        PathProbe::isDir(directory) == PathProbe::Answer::No)
       return;
     const auto absolute = QDir::cleanPath(QFileInfo(directory).absoluteFilePath());
     gtk_editable_set_text(GTK_EDITABLE(path), Gx::u8(absolute).constData());
@@ -390,16 +400,29 @@ struct Chooser : QObject {
     cache.setActive(false);
     pane->stop();
     auto callback = done;
-    auto *window = s.window;
-    gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
-    // Workers are joined and the views detached before the window goes away.
-    Gx::later([this, window] {
-      pane.reset();
-      gtk_window_destroy(window);
-      delete this;
-    });
+    gtk_widget_set_visible(GTK_WIDGET(s.window), FALSE);
+    closingChoosers().push_back(this);
+    Gx::later([this] { destroyWhenIdle(this); });
     if (callback && !result.isEmpty())
       callback(result);
+  }
+  // A cancelled worker may still be inside a read on a slow disk: the hidden
+  // window waits for it, the program does not.
+  static void destroyWhenIdle(Chooser *chooser) {
+    auto &all = closingChoosers();
+    if (std::find(all.begin(), all.end(), chooser) == all.end())
+      return; // destroyed with the main window
+    if (chooser->cache.idle() && chooser->pane->idle())
+      chooser->destroy();
+    else
+      Gx::later([chooser] { destroyWhenIdle(chooser); }, 20);
+  }
+  // Joins its workers and detaches the views before the window goes away.
+  void destroy() {
+    std::erase(closingChoosers(), this);
+    pane.reset();
+    gtk_window_destroy(s.window);
+    delete this;
   }
   void acceptSelection() {
     bool isDir = false;
@@ -413,6 +436,10 @@ struct Chooser : QObject {
   }
 };
 } // namespace
+void finishClosing() {
+  while (!closingChoosers().empty())
+    closingChoosers().back()->destroy();
+}
 void choosePhoto(GtkWindow *parent, const QString &title,
                  const QString &directory, std::function<void(QString)> done) {
   auto *c = new Chooser;
@@ -429,8 +456,8 @@ void choosePhoto(GtkWindow *parent, const QString &title,
   auto *navigation = Gx::hbox(6);
   auto *up = Ui::button("arrowUp", "", "Katalog nadrzędny • Alt+↑", [c] {
     QDir dir(entryText(c->path));
-    if (dir.cdUp())
-      c->browse(dir.absolutePath());
+    if (!dir.isRoot())
+      c->browse(QDir::cleanPath(dir.absolutePath() + "/.."));
   });
   gtk_box_append(GTK_BOX(navigation), up);
   c->path = gtk_entry_new();
@@ -516,13 +543,15 @@ void choosePhoto(GtkWindow *parent, const QString &title,
   });
   Gx::shortcut(GTK_WIDGET(c->s.window), GDK_KEY_Up, Gx::Alt, [c] {
     QDir dir(entryText(c->path));
-    if (dir.cdUp())
-      c->browse(dir.absolutePath());
+    if (!dir.isRoot())
+      c->browse(QDir::cleanPath(dir.absolutePath() + "/.."));
   }, true);
   Gx::shortcut(GTK_WIDGET(c->s.window), GDK_KEY_l, Gx::Ctrl,
                [c] { focusEntry(c->path); }, true);
   c->cache.setActive(true);
-  c->browse(QFileInfo(directory).isDir() ? directory : QDir::homePath());
+  c->browse(PathProbe::isDir(directory) != PathProbe::Answer::No
+                ? directory
+                : QDir::homePath());
   gtk_window_present(c->s.window);
   gtk_widget_grab_focus(c->pane->focusWidget());
 }

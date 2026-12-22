@@ -20,6 +20,7 @@ struct Preflight {
   bool offerExternal = false;
   VideoSource::Info info;
   bool probed = false;
+  qint64 bytes = 0;
 };
 } // namespace
 
@@ -122,6 +123,7 @@ struct VideoView::Impl {
       result.problem = VideoSource::checkFile(file);
       if (!result.problem.isEmpty())
         return result;
+      result.bytes = QFileInfo(file).size();
       // The first call starts GStreamer, which may scan its plug-ins for a
       // few seconds after an update: never on the main thread.
       if (!VideoPlayer::available()) {
@@ -171,8 +173,7 @@ struct VideoView::Impl {
   void describe(const Preflight &result) {
     if (!q->metadata)
       return;
-    const QFileInfo file(path);
-    QStringList rows{file.fileName()};
+    QStringList rows{QFileInfo(path).fileName()};
     if (result.probed) {
       if (result.info.width > 0)
         rows << QString("Obraz: %1 × %2").arg(result.info.width).arg(
@@ -185,7 +186,7 @@ struct VideoView::Impl {
       if (!result.info.container.isEmpty())
         rows << QString("Kontener: %1").arg(result.info.container);
     }
-    rows << QString("Rozmiar: %1 MiB").arg(file.size() / 1048576.0, 0, 'f', 1);
+    rows << QString("Rozmiar: %1 MiB").arg(result.bytes / 1048576.0, 0, 'f', 1);
     q->metadata(rows.join('\n'));
   }
   void prepared() {

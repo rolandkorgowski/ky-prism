@@ -311,11 +311,12 @@ ThumbnailCache::ThumbnailCache(QObject *parent)
   bool overridden = false;
   const int configured =
       qEnvironmentVariableIntValue("PRISM_THUMB_RAM_MIB", &overridden);
-  cache.setMaxCost(overridden
-                       ? std::clamp(configured, 128, 1024) * 1024
-                       : int(std::clamp<quint64>(memory / 32 / 1024, 128 * 1024,
-                                                 1024 * 1024)));
-  workers = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
+  budgetKiB = overridden
+                  ? std::clamp(configured, 128, 1024) * 1024
+                  : int(std::clamp<quint64>(memory / 32 / 1024, 128 * 1024,
+                                            1024 * 1024));
+  cache.setMaxCost(budgetKiB);
+  workers = photoWorkers = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
   pool.setMaxThreadCount(workers);
   pool.setThreadPriority(QThread::LowPriority);
   // Each video job is a single-threaded ffmpeg child; two at most, and only
@@ -354,6 +355,11 @@ void ThumbnailCache::clearRequests(bool cancelRunning, bool keepVideos) {
   }
 }
 void ThumbnailCache::discardRequests() { clearRequests(false); }
+void ThumbnailCache::setMemoryLow(bool low) {
+  cache.setMaxCost(low ? budgetKiB / 4 : budgetKiB);
+  workers = low ? 1 : photoWorkers;
+  pump();
+}
 void ThumbnailCache::setActive(bool value) {
   if (active == value)
     return;

@@ -24,7 +24,8 @@ add_library(prism_engine STATIC
   src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
   src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
   src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp
-  src/video_source.cpp)
+  src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
+  src/system_memory.cpp)
 target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB ${CMAKE_DL_LIBS})
 add_library(prism_gtk STATIC
@@ -119,6 +120,7 @@ if(BUILD_TESTING)
   endfunction()
   prism_engine_test(decode)
   prism_engine_test(raster_source)
+  prism_engine_test(stall)
   prism_engine_test(formats)
   prism_engine_test(video)
   set_tests_properties(video PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)

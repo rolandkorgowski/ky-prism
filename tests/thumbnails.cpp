@@ -294,7 +294,23 @@ int main(int argc, char **argv) {
               slots[i].durationMs > 0)
             ++timed;
         check(timed == videos, "video durations kept by library cells");
+        // Memory runs short: most of the cache goes at once, one photo is
+        // decoded at a time, and what the cells show stays without reloading.
+        const int full = crowded.cachedKiB(), normal = crowded.workerCount();
+        crowded.setMemoryLow(true);
+        check(full > 64 * 1024 && crowded.cachedKiB() <= 32 * 1024 &&
+                  crowded.workerCount() == 1,
+              "low memory: the thumbnail cache shrinks to a quarter");
+        pass();
+        QCoreApplication::processEvents();
+        check(crowded.taskStarts() == starts,
+              "low memory: shown thumbnails do not reload");
+        crowded.setMemoryLow(false);
+        check(crowded.workerCount() == normal, "memory is back: all workers");
         crowded.setActive(false);
+        for (int i = 0; i < 200 && !crowded.idle(); ++i)
+          QThread::msleep(5);
+        check(crowded.idle(), "an inactive cache comes to rest");
         QObject::disconnect(&crowded, &ThumbnailCache::changed, nullptr,
                             nullptr);
         std::cout << "crowded library: " << slots.size() << " cells, "

@@ -42,6 +42,8 @@ public:
   // put. Returns whether the photo moved.
   bool scrollSideways(double pixels);
   void release();
+  // Lets go of tiles that are not on screen (memory runs short).
+  void releaseMemory();
   void stop();
   bool busy() const;
   bool hardwareReady() const;
@@ -58,4 +60,6 @@ public:
   // Read back the rendered canvas (tests); null without a GL context.
   QImage framebuffer();
   quint64 textureBytes() const;
+  // The next `count` uploads find the card out of memory (tests).
+  void failUploads(int count);
 };

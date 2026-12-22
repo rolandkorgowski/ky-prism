@@ -38,6 +38,8 @@ void choosePhoto(GtkWindow *parent, const QString &title,
 // Close every one-shot dialog (question, choice, photo picker) opened for
 // `parent` without running its callback: used when the parent goes away.
 void dismissAll(GtkWindow *parent);
+// Destroys closed photo choosers whose workers are still running; waits.
+void finishClosing();
 // Test hook: number of dialog shells currently alive.
 int openShells();
 } // namespace Dialogs

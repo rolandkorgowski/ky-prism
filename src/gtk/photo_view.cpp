@@ -10,6 +10,7 @@
 #include <QFutureWatcher>
 #include <QLineF>
 #include <QThreadPool>
+#include <QSet>
 #include <QTimer>
 #include <QtConcurrent>
 #include <algorithm>
@@ -43,14 +44,16 @@ struct PhotoView::Impl : QObject {
   GtkWidget *overlay = nullptr, *base = nullptr, *area = nullptr,
             *hourglass = nullptr, *sizeWatch = nullptr;
   // GL state
-  bool glReady = false, failed = false, immutableTextures = false,
+  // noDetail: the card had no memory for a tile, this photo keeps its preview.
+  bool glReady = false, failed = false, outOfMemory = false, noDetail = false,
+       immutableTextures = false,
        cpuOnly = false, gles = false, norm16 = true;
   GLuint program = 0, vao = 0, vbo = 0;
   GLint photoUniform = -1, opacityUniform = -1;
   std::map<QString, Texture> textures;
   quint64 gpuLimit = 768ULL * 1024 * 1024, gpuBytes = 0, clock = 0,
           generation = 0;
-  int fbWidth = 0, fbHeight = 0;
+  int fbWidth = 0, fbHeight = 0, simulatedFailures = 0;
   // View state (logical pixels)
   QSize dimensions;
   double zoom = 1.0, zoomTarget = 1.0, zoomFrom = 0, zoomTo = 0;
@@ -285,6 +288,24 @@ struct PhotoView::Impl : QObject {
     textures.clear();
     gpuBytes = 0;
   }
+  // Tiles of the photo that are off screen or of another magnification.
+  void dropHiddenTextures() {
+    if (!valid() || !gtk_widget_get_realized(area))
+      return;
+    QSet<QString> shown;
+    for (const auto &t : visibleTiles())
+      shown.insert(t.key());
+    gtk_gl_area_make_current(GTK_GL_AREA(area));
+    for (auto it = textures.begin(); it != textures.end();) {
+      if (it->second.level < 0 || shown.contains(it->first)) {
+        ++it;
+        continue;
+      }
+      glDeleteTextures(1, &it->second.id);
+      gpuBytes -= it->second.bytes;
+      it = textures.erase(it);
+    }
+  }
   QList<Tile> visibleTiles() const {
     QList<Tile> result;
     if (dimensions.isEmpty() || zoom <= 0)
@@ -369,28 +390,49 @@ struct PhotoView::Impl : QObject {
     tex.used = ++clock;
     tex.bytes = cost;
     tex.created = timeline.elapsed();
-    while (glGetError() != GL_NO_ERROR) {
+    auto create = [&]() -> GLenum {
+      while (glGetError() != GL_NO_ERROR) {
+      }
+      if (simulatedFailures > 0) {
+        --simulatedFailures;
+        return GL_OUT_OF_MEMORY;
+      }
+      glGenTextures(1, &tex.id);
+      glBindTexture(GL_TEXTURE_2D, tex.id);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      if (immutableTextures) {
+        glTexStorage2D(GL_TEXTURE_2D, 1, internal, tex.w, tex.h);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex.w, tex.h, GL_RGBA, type,
+                        pixels.constBits());
+      } else
+        glTexImage2D(GL_TEXTURE_2D, 0, GLint(internal), tex.w, tex.h, 0, GL_RGBA,
+                     type, pixels.constBits());
+      const GLenum result = glGetError();
+      glBindTexture(GL_TEXTURE_2D, 0);
+      if (result != GL_NO_ERROR)
+        glDeleteTextures(1, &tex.id);
+      return result;
+    };
+    GLenum error = create();
+    if (error == GL_OUT_OF_MEMORY) {
+      // The card is full (a video, another program): parts of the photo that
+      // are not on screen make room, and fewer of them are kept from now on.
+      gpuLimit = std::max<quint64>(gpuBytes / 2, 64ULL * 1024 * 1024);
+      dropHiddenTextures();
+      error = create();
     }
-    glGenTextures(1, &tex.id);
-    glBindTexture(GL_TEXTURE_2D, tex.id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    if (immutableTextures) {
-      glTexStorage2D(GL_TEXTURE_2D, 1, internal, tex.w, tex.h);
-      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex.w, tex.h, GL_RGBA, type,
-                      pixels.constBits());
-    } else
-      glTexImage2D(GL_TEXTURE_2D, 0, GLint(internal), tex.w, tex.h, 0, GL_RGBA,
-                   type, pixels.constBits());
-    const GLenum error = glGetError();
-    glBindTexture(GL_TEXTURE_2D, 0);
-    if (error != GL_NO_ERROR) {
-      glDeleteTextures(1, &tex.id);
+    if (error == GL_OUT_OF_MEMORY && t.level >= 0) {
+      noDetail = true;
+      emitStatus("Karta graficzna nie ma wolnej pamięci: zdjęcie bez pełnej "
+                 "ostrości.");
+    } else if (error != GL_NO_ERROR) {
       failed = true;
+      outOfMemory = error == GL_OUT_OF_MEMORY;
       q->stop();
       emitStatus("Błąd pamięci GPU/OpenGL: " + QString::number(error));
     } else {
@@ -538,7 +580,8 @@ struct PhotoView::Impl : QObject {
       settle.start();
   }
   void schedule() {
-    if (workInFlight || zoomAnimation.running() || failed || cancel->load())
+    if (workInFlight || zoomAnimation.running() || failed ||
+        (noDetail && !pendingOpen) || cancel->load())
       return;
     quint64 gen = generation;
     auto doc = document;
@@ -566,6 +609,8 @@ struct PhotoView::Impl : QObject {
                             return;
                           dimensions = preview.size;
                           upload({-1, 0, 0, preview.preview});
+                          if (failed)
+                            return; // its message stays
                           if (!valid() && !cpuOnly)
                             pendingPreview = preview.preview;
                           showHourglass(false);
@@ -631,6 +676,8 @@ struct PhotoView::Impl : QObject {
       bool first = dimensions.isEmpty();
       dimensions = r.info.size;
       upload({-1, 0, 0, r.info.preview});
+      if (failed)
+        return;
       if (!valid() && !cpuOnly)
         pendingPreview = r.info.preview;
       if (q->metadata)
@@ -947,7 +994,13 @@ void PhotoView::release() {
   (void)QtConcurrent::run(&d->pool, [doc] { doc->clear(); });
   d->update();
 }
+void PhotoView::releaseMemory() { d->dropHiddenTextures(); }
+void PhotoView::failUploads(int count) { d->simulatedFailures = count; }
 void PhotoView::open(const QString &path, const QString &displayProfile) {
+  // Memory that was missing for the last photo may be free again.
+  if (d->outOfMemory)
+    d->failed = d->outOfMemory = false;
+  d->noDetail = false;
   if (d->failed) {
     d->setLoading(false);
     d->emitStatus("GPU nie jest gotowe. Sprawdź obsługę OpenGL 3.3 i uruchom "

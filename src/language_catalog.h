@@ -690,6 +690,7 @@ inline const QHash<QString,QString> &prismEnglishCatalog() {
     {QString::fromUtf8("Włączone (domyślnie): filmy są w bibliotece i przy\nstrzałkach, z miniaturą i czasem, i grają w oknie.\nWyłączone: tylko zdjęcia; program nie uruchamia\nffmpeg ani GStreamera."),QString::fromUtf8("On (default): videos are in the library and on the\narrows, with a thumbnail and duration, and play in the window.\nOff: photos only; the program never starts\nffmpeg or GStreamer.")},
     {QString::fromUtf8("Plik HEIC/AVIF jest większy niż 512 MiB."),QString::fromUtf8("The HEIC/AVIF file is larger than 512 MiB.")},
     {QString::fromUtf8("Nie można odczytać całego pliku."),QString::fromUtf8("Cannot read the whole file.")},
+    {QString::fromUtf8("Karta graficzna nie ma wolnej pamięci: zdjęcie bez pełnej ostrości."),QString::fromUtf8("The graphics card is out of memory: the photo is shown without full detail.")},
   };
   return data;
 }

@@ -26,7 +26,7 @@ TESTS=('decode.cpp','exif_fixture.h','file_dialog.cpp','photo_dialog.cpp','favor
        'pixel_simd.cpp','interaction.cpp','ui.cpp','keyboard.cpp','browser.cpp','language.cpp',
        'shader.cpp','thumbnail_shader.cpp','nvjpeg.cpp','test_language_catalog.py','shutdown.cpp')
 TESTS += ('appearance.cpp',)
-TESTS += ('gtk_ui.cpp','gtk_settings.cpp')
+TESTS += ('stall.cpp','gtk_ui.cpp','gtk_settings.cpp')
 HEADER='// SPDX-License-Identifier: MIT\n// Copyright (c) 2026 Krzysztof Kylen Lenartowicz\n'
 
 def digest(path):

@@ -11,7 +11,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
 - Przyczyna: przewinięcie i zmiana zdjęcia anulują dekodowanie. Nasze źródło
   plików (`RasterSource`) odmawiało wtedy także przesunięcia pozycji (`seek`).
   libheif zakłada (`assert`), że przesunięcie wewnątrz pliku zawsze się udaje,
-  i kończył cały program. Błąd odczytu (`read`) libheif obsługuje poprawnie.
+  i kończył cały program. Błąd odczytu (`read`) obsługuje tylko w części miejsc.
 - Odtworzenie bez okna: anulowanie przy kolejnych odczytach i przesunięciach
   pliku AVIF 3000×2000. Przed poprawką 23 z 372 miejsc przy otwieraniu zdjęcia
   i 23 z 399 sprawdzonych przy miniaturze kończyły program.
@@ -37,6 +37,40 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   (zdjęcia 12 i 48 Mpx, szybkie przewijanie, 22 s) wolnej, lecz niezwróconej
   pamięci było 1,7 GiB, z 4 arenami i progiem `mmap` 1 MiB jest 0,1 GiB, przy
   tej samej liczbie wykonanych zadań. Szczyt pamięci spadł z 5,0 do 3,7 GiB.
+
+### Wolny albo zawieszony dysk nie zatrzymuje okna
+
+- Praca w tle (miniatury, `ffprobe`, listowanie folderu) szła już poza głównym
+  wątkiem. Okno mogło jednak zamrzeć, gdy główny wątek sam pytał dysk:
+  - każda strzałka i kliknięcie robiły `stat()`. Teraz pyta `PathProbe`
+    (osobny wątek, czekanie najwyżej 150 ms, a gdy cztery pytania wiszą, wcale),
+    a otwarcie pliku z pokazanego już folderu nie pyta o folder;
+  - otwieranie, pauza i przewijanie filmu wchodziły w GStreamera na głównym
+    wątku. Robi to teraz osobny wątek, zawsze tylko ostatnie życzenie: 401
+    żądań suwaka zajmuje 41 µs i daje jedno przewinięcie;
+  - zamykane okno wyboru zdjęcia czekało na swoje miniatury. Teraz czeka
+    ukryte, a program działa dalej.
+- Zamknięcie programu ma limit 8 s (60 s, gdy trwa kopiowanie, eksport, kosz
+  albo druk). Wcześniej wątek uwięziony w odczycie trzymał niewidoczny proces
+  bez końca. Folder roboczy sesji jest wtedy usuwany.
+
+### Pamięć RAM i pamięć karty
+
+- Co 2 s program sprawdza wolną pamięć całego komputera (Linux,
+  `MemAvailable`). Gdy zostaje mniej niż dziesiąta część (od 512 MiB do 2 GiB),
+  zwalnia wcześniejsze podglądy i miniatury spoza ekranu, oddaje pamięć
+  systemowi, nie wczytuje sąsiadów na zapas i dekoduje jedną miniaturę naraz.
+  To, co widać, zostaje. Po powrocie pamięci wszystko działa jak zwykle.
+- Karta graficzna bez wolnej pamięci: program zwalnia kafelki spoza ekranu
+  i próbuje ponownie. Wcześniej jeden taki błąd wyłączał podgląd zdjęć do
+  końca pracy programu; teraz kosztuje najwyżej jedno zdjęcie.
+- Tekstury biblioteki mają limit 128 MiB zamiast 2000 sztuk (do 2 GiB).
+- Wycieki: testy silnika i odtwarzacza pod AddressSanitizer i LeakSanitizer nie
+  pokazały żadnego. Po minucie obciążenia bez okna i zwolnieniu pamięci
+  podręcznych proces wracał do 36 MiB.
+- Testy: nowy `stall` (kolejka FIFO bez drugiego końca udaje zawieszony dysk),
+  rozszerzone `thumbnails`, `video_player` i `gtk_ui`.
+
 
 ## 0.19.2 — migający czas filmów w dużych folderach
 

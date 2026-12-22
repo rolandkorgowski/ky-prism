@@ -63,6 +63,10 @@ public:
   // state of the export and the clipboard copy; right-click menu at a point.
   void exportTo(const QString &target);
   bool exporting() const;
+  // A copy, an export, a move to the trash or a print job is at work.
+  bool writing() const;
+  // Earlier photos were let go because the computer runs short of memory.
+  bool memoryLow() const;
   bool copyingToClipboard() const;
   void showPhotoMenu(double x, double y);
   // Tests: print the selected/displayed photos to a PDF without the dialog.

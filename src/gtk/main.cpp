@@ -2,6 +2,7 @@
 #include "gtkbase.h"
 #include "allocator.h"
 #include "document.h"
+#include "exit_deadline.h"
 #include "language.h"
 #include "nvjpeg_backend.h"
 #include "theme.h"
@@ -110,6 +111,13 @@ int main(int argc, char **argv) {
       if (!parser.positionalArguments().isEmpty())
         window.open(parser.positionalArguments().first());
       g_main_loop_run(loop);
+      // The window is gone from the screen; what follows waits for workers,
+      // and one of them may sit in a read on a disk that no longer answers.
+      // A file being written gets longer: it stops between two reads.
+      armExitDeadline(window.writing() ? 60000 : 8000, rc,
+                      [folder = scratch.path()] {
+                        QDir(folder).removeRecursively();
+                      });
       // A source that already fired removed itself; ignore those ids.
       for (guint id : {onInterrupt, onTerminate})
         if (g_main_context_find_source_by_id(nullptr, id))
@@ -121,6 +129,7 @@ int main(int argc, char **argv) {
     // Closed videos stop on background threads. A decoder stuck inside its
     // driver must not keep a closed window's process alive: give them 3 s.
     if (!VideoPlayer::drain(3000)) {
+      scratch.remove();
       std::fflush(nullptr);
       std::_Exit(rc);
     }

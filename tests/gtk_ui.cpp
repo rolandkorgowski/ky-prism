@@ -971,12 +971,77 @@ void scenario(const QString &photos, const QString &config,
     check(wideCells <= int(wideCap) * 32 + 1,
           "the wider grid binds within its cap");
     gtk_paned_set_position(GTK_PANED(split), position);
+    // The computer runs short of memory: thumbnails off screen are let go,
+    // the photo on screen stays; later everything is back to normal.
+    check(library->textureKiB() > 0 && library->textureKiB() <= 128 * 1024,
+          "library textures are limited by size");
+    const auto meminfo = [&](int leftMiB) {
+      QFile file(work + "/meminfo");
+      check(file.open(QIODevice::WriteOnly) &&
+                file.write("MemTotal: 16777216 kB\nMemAvailable: " +
+                           QByteArray::number(leftMiB * 1024) + " kB\n") > 0,
+            "meminfo fixture");
+    };
+    meminfo(300);
+    qputenv("PRISM_MEMINFO", QFile::encodeName(work + "/meminfo"));
+    const auto shownPhoto = window.currentPhoto();
+    const auto shownSize = first->imageSize();
+    waitFor([&] { return window.memoryLow(); }, "low memory noticed", 5000);
+    check(library->textureKiB() == 0, "low memory: library textures let go");
+    pump(300);
+    check(window.currentPhoto() == shownPhoto &&
+              first->imageSize() == shownSize && !first->busy(),
+          "low memory: the photo on screen stays");
+    meminfo(12000);
+    waitFor([&] { return !window.memoryLow(); }, "memory is back", 5000);
+    qunsetenv("PRISM_MEMINFO");
     window.browse(photos);
     waitFor([&] { return !library->scanning() && library->count() == 7; },
             "photos listed again");
     pump(300);
   }
   window.setLibraryMode(false);
+  // A photo removed by another program is passed over, and a graphics card
+  // without free memory costs one photo at most, never the whole view.
+  {
+    const QString before = window.currentPhoto(), folder = work + "/znikające";
+    QDir().mkpath(folder);
+    for (const char *name : {"a.jpg", "b.jpg", "c.jpg", "d.jpg"})
+      solid(folder + "/" + name, 640, 480, {90, 140, 60});
+    const auto showing = [&](const char *name) {
+      return window.currentPhoto().endsWith(name) && !first->busy();
+    };
+    window.open(folder + "/a.jpg");
+    waitFor([&] { return showing("/a.jpg") && !library->scanning(); },
+            "first of four opened");
+    pump(300);
+    check(QFile::remove(folder + "/b.jpg"), "second photo removed outside");
+    auto *canvas = first->focusWidget();
+    check(keyShortcut(canvas, GDK_KEY_Right, true), "→ past a removed photo");
+    waitFor([&] { return showing("/c.jpg"); }, "→ passes over a removed photo");
+    if (first->hardwareReady()) {
+      first->failUploads(1);
+      check(keyShortcut(canvas, GDK_KEY_Right, true), "→ with a full card");
+      waitFor([&] { return showing("/d.jpg"); }, "photo opened on a full card");
+      check(first->hardwareReady() && first->textureBytes() > 0,
+            "a full card: room is made and the photo is shown");
+      first->failUploads(2);
+      check(keyShortcut(canvas, GDK_KEY_Left, true), "← with a full card");
+      waitFor([&] { return window.statusText().startsWith("Błąd pamięci GPU"); },
+              "a card with no memory at all is reported");
+      check(keyShortcut(canvas, GDK_KEY_Left, true), "← after the failure");
+      waitFor([&] { return showing("/a.jpg") && first->hardwareReady(); },
+              "the next photo is shown again");
+      check(first->textureBytes() > 0 && first->imageSize() == QSize(640, 480),
+            "the view recovers with the next photo");
+    }
+    window.open(before);
+    waitFor([&] { return window.currentPhoto() == before && !first->busy(); },
+            "photo restored");
+    window.browse(photos);
+    waitFor([&] { return !library->scanning() && library->count() == 7; },
+            "photos listed after the memory checks");
+  }
 
   // --- tabs ---
   window.trigger("newTab");

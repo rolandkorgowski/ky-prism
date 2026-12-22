@@ -10,11 +10,13 @@
 #include "local_path.h"
 #include "media_types.h"
 #include "nvjpeg_backend.h"
+#include "path_probe.h"
 #include "photo_view.h"
 #include "print.h"
 #include "pixel_simd.h"
 #include "prefetch.h"
 #include "settings.h"
+#include "system_memory.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
@@ -249,7 +251,10 @@ struct PrismWindow::Impl : QObject {
       std::make_shared<std::atomic_bool>(false);
   QFutureWatcher<QString> storageWatcher;
   QFutureWatcher<QStringList> scan;
-  QTimer storageTimer, prefetchDelay, maximizeTimeout, opacitySave;
+  QTimer storageTimer, prefetchDelay, maximizeTimeout, opacitySave,
+      memoryTimer;
+  bool memoryLow = false;
+  QElapsedTimer memoryReleased;
   QProcess maximizeProcess;
   Animation heartAnimation, languageFlip;
   // Cleared first on destruction: late chooser callbacks then do nothing.
@@ -387,7 +392,7 @@ struct PrismWindow::Impl : QObject {
   void browse(const QString &dir, bool remember = true) {
     if (isShuttingDown)
       return;
-    if (!validLocalPath(dir) || !QFileInfo(dir).isDir())
+    if (!validLocalPath(dir) || PathProbe::isDir(dir) == PathProbe::Answer::No)
       return;
     const QString absolute = QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
     if (remember)
@@ -407,11 +412,22 @@ struct PrismWindow::Impl : QObject {
     gtk_widget_set_sensitive(backDirectory, history.backAvailable());
     gtk_widget_set_sensitive(forwardDirectory, history.forwardAvailable());
   }
+  // The folder of a photo or video being opened. Usually it is the one shown
+  // already (every arrow key and click), and then nothing is asked of the disk.
+  void browseFolderOf(const QString &file) {
+    const QString folder = QFileInfo(file).absolutePath();
+    if (folder != libraryPane->directory() || folder != history.current()) {
+      browse(folder);
+      return;
+    }
+    gtk_editable_set_text(GTK_EDITABLE(folderPath), Gx::u8(folder).constData());
+    thumbnails->discardRequests();
+  }
   void directoryHistory(int direction) {
     const QString target = history.move(direction);
     if (target.isEmpty())
       return;
-    if (!QFileInfo(target).isDir()) {
+    if (PathProbe::isDir(target) == PathProbe::Answer::No) {
       history.move(-direction);
       setStatus("Katalog z historii już nie istnieje: " + target);
       return;
@@ -420,8 +436,8 @@ struct PrismWindow::Impl : QObject {
   }
   void parentDirectory() {
     QDir dir(Gx::qs(gtk_editable_get_text(GTK_EDITABLE(folderPath))));
-    if (dir.cdUp())
-      browse(dir.absolutePath());
+    if (!dir.isRoot())
+      browse(QDir::cleanPath(dir.absolutePath() + "/.."));
   }
   void updateBookmark() {
     bool saved = false;
@@ -505,7 +521,8 @@ struct PrismWindow::Impl : QObject {
       setStatus("Nieprawidłowa lub zbyt długa ścieżka.");
       return;
     }
-    if (QFileInfo(name).isDir()) {
+    if (!siblings.contains(name) &&
+        PathProbe::isDir(name) == PathProbe::Answer::Yes) {
       browse(name);
       return;
     }
@@ -518,7 +535,7 @@ struct PrismWindow::Impl : QObject {
       }
       return;
     }
-    browse(QFileInfo(name).absolutePath());
+    browseFolderOf(name);
     path = QDir::cleanPath(QFileInfo(name).absoluteFilePath());
     if (MediaTypes::isVideo(path)) {
       openVideo(focusPhoto);
@@ -702,7 +719,7 @@ struct PrismWindow::Impl : QObject {
     if (delta == 0 || current.isEmpty())
       return;
     if (i < 0) {
-      if (!QFileInfo(current).isFile())
+      if (PathProbe::isFile(current) == PathProbe::Answer::No)
         return;
       pendingStep = delta;
       pendingStepFrom = current;
@@ -718,7 +735,7 @@ struct PrismWindow::Impl : QObject {
     // A photo moved to the trash (or removed elsewhere) is passed over.
     for (int j = i + delta; j >= 0 && j < siblings.size(); j += delta) {
       const auto next = siblings.at(j);
-      if (!QFileInfo(next).isFile())
+      if (PathProbe::isFile(next) == PathProbe::Answer::No)
         continue;
       // The right pane of a comparison shows photos only; with the video
       // preview off no pane does.
@@ -958,7 +975,7 @@ struct PrismWindow::Impl : QObject {
   }
   void prefetchNeighbors() {
     if (isShuttingDown || !visibleNow() || path.isEmpty() || leftLoading ||
-        rightLoading || videoShown())
+        rightLoading || videoShown() || memoryLow)
       return;
     if (view->busy() || compareView->busy()) {
       prefetchDelay.start();
@@ -980,6 +997,32 @@ struct PrismWindow::Impl : QObject {
     prefetchSignature = signature;
     prefetch->prepare(adjacent, profile, view->previewEdge(),
                       view->previewViewport());
+  }
+  // Every 2 s. When the whole computer runs short of memory (other programs
+  // count too), photos loaded earlier make room for the work at hand; what is
+  // on screen stays, so nothing visible has to load again.
+  void checkMemory() {
+    const auto memory = SystemMemory::now();
+    if (memory.low()) {
+      if (!memoryLow || memoryReleased.elapsed() > 10000)
+        releaseMemory();
+    } else if (memoryLow && memory.recovered()) {
+      memoryLow = false;
+      thumbnails->setMemoryLow(false);
+    }
+  }
+  void releaseMemory() {
+    memoryLow = true;
+    memoryReleased.start();
+    prefetchDelay.stop();
+    prefetch->cancel();
+    prefetchSignature.clear();
+    thumbnails->setMemoryLow(true);
+    Document::clearSharedPreviews();
+    libraryPane->releaseMemory();
+    view->releaseMemory();
+    compareView->releaseMemory();
+    QThreadPool::globalInstance()->start([] { SystemMemory::giveBack(); });
   }
   void updateThumbnailActivity() {
     if (thumbnails && libraryPane)
@@ -2361,6 +2404,10 @@ struct PrismWindow::Impl : QObject {
                        else
                          updateStorage();
                      });
+    memoryTimer.setInterval(2000);
+    QObject::connect(&memoryTimer, &QTimer::timeout, this,
+                     [this] { checkMemory(); });
+    memoryTimer.start();
     storageTimer.setInterval(30000);
     QObject::connect(&storageTimer, &QTimer::timeout, this, [this] {
       if (visibleNow())
@@ -3292,6 +3339,7 @@ struct PrismWindow::Impl : QObject {
     if (libraryMenu)
       gtk_popover_popdown(GTK_POPOVER(libraryMenu));
     storageTimer.stop();
+    memoryTimer.stop();
     storageWatcher.disconnect(this);
     opacitySave.stop();
     if (libraryPane)
@@ -3333,6 +3381,7 @@ PrismWindow::~PrismWindow() {
   *d->alive = false;
   Dialogs::dismissAll(d->window);
   d->beginShutdown();
+  Dialogs::finishClosing();
   d->favoritesDialog.reset();
   d->bookmarksDialog.reset();
   d->aboutDialog.reset();
@@ -3371,6 +3420,12 @@ void PrismWindow::exportTo(const QString &target) {
   d->exportTo(d->activePhoto(), target);
 }
 bool PrismWindow::exporting() const { return d->exportWatcher.isRunning(); }
+bool PrismWindow::writing() const {
+  return exporting() || copyingToFolder() || movingToTrash() ||
+         (d->fileDialog && d->fileDialog->active()) ||
+         (d->printJob && d->printJob->running());
+}
+bool PrismWindow::memoryLow() const { return d->memoryLow; }
 bool PrismWindow::printToPdf(const QString &file, const PrintOptions &options) {
   return d->startPrint(file, &options);
 }

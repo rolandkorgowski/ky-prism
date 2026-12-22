@@ -46,7 +46,8 @@ class ThumbnailCache final : public QObject {
   QSet<QString> runningVideoKeys;
   QTimer pumpDelay, changeDelay;
   QString diskDirectory;
-  int workers = 1, videoWorkers = 1, runningVideos = 0;
+  int workers = 1, photoWorkers = 1, videoWorkers = 1, runningVideos = 0;
+  int budgetKiB = 0;
   quint64 starts = 0, hits = 0, sourceReads = 0, previews = 0;
   quint64 generation = 0;
   bool active = false, paused = false;
@@ -69,6 +70,14 @@ public:
   void setActive(bool);
   void setPaused(bool);
   void discardRequests();
+  // The computer runs short of memory: the oldest thumbnails go, a quarter of
+  // the usual cache stays, and photos are decoded one at a time (four 48 Mpx
+  // photos at once take gigabytes).
+  void setMemoryLow(bool);
+  // No worker is running any more; destroying the cache then never waits.
+  bool idle() const {
+    return !pool.activeThreadCount() && !videoPool.activeThreadCount();
+  }
   int cachedKiB() const { return cache.totalCost(); }
   int pendingCount() const {
     return queue.size() + videoQueue.size() + running.size();

@@ -30,6 +30,7 @@ QString VideoPlayer::unavailableReason() {
 bool VideoPlayer::drain(int) { return true; }
 int VideoPlayer::livePipelines() { return 0; }
 int VideoPlayer::stuckPipelines() { return 0; }
+quint64 VideoPlayer::seeksDone() { return 0; }
 bool VideoPlayer::cudaConversion() { return false; }
 QString VideoPlayer::pipelineInfo() const { return {}; }
 bool VideoPlayer::open(const QString &, const Options &) { return false; }
@@ -100,6 +101,111 @@ GstCaps *fitCaps(int width, int height, bool cuda) {
 }
 
 std::atomic_int alive{0};
+std::atomic<quint64> seekCount{0};
+
+// Opening, playing, pausing and seeking can block: GStreamer opens the file
+// inside the state change, and a flushing seek waits until the streaming
+// thread returns from its current read. On a slow disk the window would
+// stand still for as long, on a stalled one for ever. So these calls run on
+// a thread of their own, one at a time and always the latest wish: dragging
+// the slider asks for hundreds of positions, and the pipeline gets the next
+// one only when it has shown the frame of the one before.
+struct Control {
+  struct Seek {
+    qint64 us;
+    GstSeekFlags flags;
+  };
+  std::mutex m;
+  std::condition_variable idle;
+  GstElement *pipe; // the reaper frees it, after finish()
+  bool running = false, closed = false, restart = false;
+  std::optional<GstState> state;
+  std::optional<Seek> seek, current;
+  std::atomic_bool refused{false}; // the last seek was not accepted
+  explicit Control(GstElement *owned) : pipe(owned) {}
+  static void set(const std::shared_ptr<Control> &self, GstState wanted,
+                  bool throughPaused = false) {
+    std::lock_guard lock(self->m);
+    self->state = wanted;
+    self->restart = throughPaused;
+    wake(self);
+  }
+  static void go(const std::shared_ptr<Control> &self, Seek wanted) {
+    std::lock_guard lock(self->m);
+    self->seek = wanted;
+    wake(self);
+  }
+  // Where a seek that has not been carried out yet is going.
+  std::optional<qint64> target() {
+    std::lock_guard lock(m);
+    if (seek)
+      return seek->us;
+    if (current)
+      return current->us;
+    return {};
+  }
+  void close() {
+    std::lock_guard lock(m);
+    closed = true;
+  }
+  void finish() {
+    std::unique_lock lock(m);
+    idle.wait(lock, [this] { return !running; });
+  }
+
+private:
+  // With `m` held.
+  static void wake(const std::shared_ptr<Control> &self) {
+    if (self->running || self->closed)
+      return;
+    self->running = true;
+    try {
+      std::thread([self] { self->run(); }).detach();
+    } catch (const std::system_error &) {
+      self->running = false; // no thread to be had: the next wish tries again
+    }
+  }
+  void run() {
+    std::unique_lock lock(m);
+    while (!closed && (state || seek)) {
+      if (state) {
+        const GstState wanted = *std::exchange(state, std::nullopt);
+        const bool first = std::exchange(restart, false);
+        lock.unlock();
+        if (first)
+          gst_element_set_state(pipe, GST_STATE_PAUSED);
+        gst_element_set_state(pipe, wanted);
+        lock.lock();
+        continue;
+      }
+      // Still on its way to the previous frame (2 s at most: a damaged file
+      // may have none there). A wish that arrives meanwhile replaces this one.
+      const gint64 since = g_get_monotonic_time();
+      bool settled = false;
+      while (!settled && !closed && !state &&
+             g_get_monotonic_time() - since < 2 * G_USEC_PER_SEC) {
+        lock.unlock();
+        settled = gst_element_get_state(pipe, nullptr, nullptr,
+                                        20 * GST_MSECOND) != GST_STATE_CHANGE_ASYNC;
+        lock.lock();
+      }
+      if (closed || state)
+        continue;
+      current = std::exchange(seek, std::nullopt);
+      const Seek now = *current;
+      lock.unlock();
+      const bool ok = gst_element_seek_simple(pipe, GST_FORMAT_TIME, now.flags,
+                                              gint64(now.us) * 1000);
+      ++seekCount;
+      refused.store(!ok);
+      lock.lock();
+      current.reset();
+    }
+    running = false;
+    idle.notify_all();
+  }
+};
+using ControlRef = std::shared_ptr<Control>;
 
 // A pipeline that has not stopped after this long counts as stuck.
 constexpr gint64 stuckAfterUs = 5 * G_USEC_PER_SEC;
@@ -119,14 +225,15 @@ struct Reaper {
   std::condition_variable idle;
   std::vector<Stop> running;
   quint64 next = 0;
-  void push(GstElement *pipe) {
+  void push(GstElement *pipe, ControlRef control) {
     quint64 id;
     {
       std::lock_guard lock(m);
       id = ++next;
       running.push_back({id, g_get_monotonic_time()});
     }
-    auto stop = [this, pipe, id] {
+    auto stop = [this, pipe, id, control = std::move(control)] {
+      control->finish(); // nothing may start the pipeline again after NULL
       gst_element_set_state(pipe, GST_STATE_NULL);
       gst_object_unref(pipe);
       std::lock_guard lock(m);
@@ -391,6 +498,8 @@ struct VideoPlayer::Impl {
   VideoPlayer *q;
   GstElement *pipe = nullptr;
   GstBus *bus = nullptr;
+  ControlRef control;
+  bool endedBeforeSeek = false;
   SlotRef slot;
   guint tick = 0;
   bool wantPlaying = false, prepared = false, ended = false, canSeek = false,
@@ -553,10 +662,8 @@ struct VideoPlayer::Impl {
       gst_bin_recalculate_latency(GST_BIN(own));
       break;
     case GST_MESSAGE_CLOCK_LOST:
-      if (wantPlaying && !ended) {
-        gst_element_set_state(own, GST_STATE_PAUSED);
-        gst_element_set_state(own, GST_STATE_PLAYING);
-      }
+      if (wantPlaying && !ended)
+        Control::set(control, GST_STATE_PLAYING, true);
       break;
     default:
       break;
@@ -592,13 +699,13 @@ struct VideoPlayer::Impl {
   void refresh() {
     if (ended) {
       wantPlaying = false;
-      gst_element_set_state(pipe, GST_STATE_PAUSED);
+      Control::set(control, GST_STATE_PAUSED);
     }
     const qint64 at = ended ? lastFrameUs : q->positionUs();
+    endedBeforeSeek = false;
     if (at >= 0)
-      gst_element_seek_simple(pipe, GST_FORMAT_TIME,
-                              GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE),
-                              gint64(at) * 1000);
+      Control::go(control, {at, GstSeekFlags(GST_SEEK_FLAG_FLUSH |
+                                              GST_SEEK_FLAG_ACCURATE)});
   }
   // Every 100 ms while a file is open: GStreamer's messages, then progress.
   void poll() {
@@ -613,6 +720,9 @@ struct VideoPlayer::Impl {
       handle(message, own);
       gst_message_unref(message);
     }
+    // A seek away from the end that the pipeline did not take.
+    if (pipe == own && control->refused.exchange(false) && endedBeforeSeek)
+      ended = true;
     if (pipe == own && !prepared &&
         g_get_monotonic_time() - openedAt > prepareLimitUs) {
       openedAt = G_MAXINT64 / 2; // once
@@ -693,6 +803,7 @@ QString VideoPlayer::unavailableReason() { return setup().why; }
 bool VideoPlayer::drain(int timeoutMs) { return reaper().drain(timeoutMs); }
 int VideoPlayer::livePipelines() { return alive.load(); }
 int VideoPlayer::stuckPipelines() { return reaper().stuck(); }
+quint64 VideoPlayer::seeksDone() { return seekCount.load(); }
 bool VideoPlayer::cudaConversion() { return setup().cuda; }
 
 bool VideoPlayer::open(const QString &path, const Options &options) {
@@ -822,6 +933,8 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
       G_OBJECT(pipe), +[](gpointer, GObject *) { --alive; }, nullptr);
   d->pipe = pipe;
   d->bus = gst_element_get_bus(pipe);
+  d->control = std::make_shared<Control>(pipe);
+  d->endedBeforeSeek = false;
   d->slot = std::move(slot);
   d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
   d->missingVideoDecoder.clear();
@@ -838,7 +951,7 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
       },
       d.get());
   // A failure arrives as an error message on the bus.
-  gst_element_set_state(pipe, GST_STATE_PAUSED);
+  Control::set(d->control, GST_STATE_PAUSED);
   return true;
 }
 
@@ -860,7 +973,8 @@ void VideoPlayer::close() {
   d->slot.reset();
   gst_object_unref(d->bus);
   d->bus = nullptr;
-  reaper().push(std::exchange(d->pipe, nullptr));
+  d->control->close();
+  reaper().push(std::exchange(d->pipe, nullptr), std::exchange(d->control, nullptr));
   d->wantPlaying = d->prepared = d->ended = d->canSeek = false;
   d->missingVideoDecoder.clear();
   d->info.clear();
@@ -873,7 +987,7 @@ void VideoPlayer::play() {
   if (!d->pipe)
     return;
   d->wantPlaying = true;
-  gst_element_set_state(d->pipe, GST_STATE_PLAYING);
+  Control::set(d->control, GST_STATE_PLAYING);
   if (d->ended)
     seek(0);
 }
@@ -881,7 +995,7 @@ void VideoPlayer::pause() {
   if (!d->pipe)
     return;
   d->wantPlaying = false;
-  gst_element_set_state(d->pipe, GST_STATE_PAUSED);
+  Control::set(d->control, GST_STATE_PAUSED);
 }
 bool VideoPlayer::playing() const {
   return d->pipe && d->wantPlaying && !d->ended;
@@ -891,6 +1005,9 @@ bool VideoPlayer::isEnded() const { return d->ended; }
 bool VideoPlayer::seekable() const { return d->canSeek; }
 qint64 VideoPlayer::durationUs() const { return d->duration; }
 qint64 VideoPlayer::positionUs() const {
+  if (d->pipe)
+    if (const auto target = d->control->target())
+      return *target;
   gint64 value = -1;
   if (d->pipe && gst_element_query_position(d->pipe, GST_FORMAT_TIME, &value) &&
       value >= 0)
@@ -907,9 +1024,9 @@ void VideoPlayer::seek(qint64 us, bool exact) {
       GST_SEEK_FLAG_FLUSH |
       (exact ? GST_SEEK_FLAG_ACCURATE
              : GST_SEEK_FLAG_KEY_UNIT | GST_SEEK_FLAG_SNAP_NEAREST));
-  if (gst_element_seek_simple(d->pipe, GST_FORMAT_TIME, flags,
-                              gint64(us) * 1000))
-    d->ended = false;
+  d->endedBeforeSeek = d->ended;
+  d->ended = false;
+  Control::go(d->control, {us, flags});
 }
 void VideoPlayer::setMuted(bool muted) {
   d->mute = muted;

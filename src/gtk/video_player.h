@@ -53,6 +53,9 @@ public:
   static int livePipelines();
   // Closed pipelines still not stopped after 5 s (left behind; tests).
   static int stuckPipelines();
+  // Seeks carried out so far. Requests that a newer one replaced do not count
+  // (tests).
+  static quint64 seeksDone();
   // Whether frames are converted and rotated with CUDA (NVIDIA) rather than
   // on the processor. Decided once; PRISM_VIDEO_GPU=0 turns it off.
   static bool cudaConversion();

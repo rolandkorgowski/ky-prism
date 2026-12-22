@@ -19,6 +19,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <functional>
 #include <map>
 #include <random>
@@ -652,6 +655,63 @@ int main() {
       check(watch.last && worst < 3.0,
             QString("interlaced: deinterlaced (comb %1, woven about 6)").arg(worst, 0, 'f', 1));
     }
+  }
+  { // Dragging the slider: hundreds of requests never hold the caller, few
+    // of them reach the pipeline, and the last one is where it ends up.
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    player.open(moving, options);
+    check(pump(15000, [&] { return watch.prepared && watch.frames > 0; }),
+          "drag: prepared");
+    const auto before = VideoPlayer::seeksDone();
+    const gint64 started = g_get_monotonic_time();
+    for (int i = 0; i < 400; ++i)
+      player.seek(i % 2 ? 3000000 : 500000 + i * 5000, false);
+    player.seek(1500000);
+    const gint64 took = g_get_monotonic_time() - started;
+    check(player.positionUs() == 1500000 || VideoPlayer::seeksDone() > before,
+          "drag: the position asked for is reported at once");
+    check(took < 100000, QString("drag: 401 requests took %1 µs").arg(took));
+    check(pump(8000, [&] { return std::abs(watch.position - 1500000) <= 50000; }),
+          QString("drag: ends at 1.50 s, last frame at %1 µs").arg(watch.position));
+    pump(300);
+    const auto done = VideoPlayer::seeksDone() - before;
+    check(done >= 1 && done < 100,
+          QString("drag: 401 requests, %1 seeks").arg(done));
+    std::printf("drag: 401 requests in %lld us, %llu seeks\n",
+                (long long)took, (unsigned long long)done);
+  }
+  { // A disk that does not answer (a FIFO without a writer: open() waits for
+    // ever). Opening, playing and closing still return at once.
+    const QString stalled = dir.filePath("stalled.mp4");
+    check(::mkfifo(QFile::encodeName(stalled).constData(), 0600) == 0,
+          "stalled: FIFO created");
+    VideoPlayer player;
+    Watch watch(player);
+    VideoPlayer::Options options;
+    options.silentAudio = true;
+    const gint64 started = g_get_monotonic_time();
+    player.open(stalled, options);
+    player.play();
+    player.pause();
+    pump(300);
+    player.play();
+    player.close();
+    const gint64 took = g_get_monotonic_time() - started;
+    check(took < 2000000, QString("stalled: held the caller for %1 µs").arg(took));
+    // The disk answers again, with the end of the file: a writer that opens
+    // and closes the FIFO. The pipeline left behind can stop now.
+    bool stopped = false;
+    for (int i = 0; i < 200 && !stopped; ++i) {
+      const int writer = ::open(QFile::encodeName(stalled).constData(),
+                                O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+      if (writer >= 0)
+        ::close(writer);
+      stopped = VideoPlayer::drain(50);
+    }
+    check(stopped, "stalled: stops once the disk answers");
   }
   { // The end is reported; play() starts again from the beginning.
     VideoPlayer player;

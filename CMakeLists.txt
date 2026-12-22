@@ -49,7 +49,8 @@ add_library(prism_engine STATIC
  src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
  src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/print_layout.cpp
- src/video_source.cpp)
+ src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
+ src/system_memory.cpp)
 target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB ${CMAKE_DL_LIBS})
 
@@ -232,6 +233,11 @@ add_executable(prism-raster-source-test tests/raster_source.cpp)
 target_link_libraries(prism-raster-source-test PRIVATE prism_engine)
 target_compile_options(prism-raster-source-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})
 add_test(NAME raster_source COMMAND prism-raster-source-test)
+add_executable(prism-stall-test tests/stall.cpp)
+target_link_libraries(prism-stall-test PRIVATE prism_engine)
+target_compile_options(prism-stall-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})
+add_test(NAME stall COMMAND prism-stall-test)
+set_tests_properties(stall PROPERTIES TIMEOUT 60)
 add_executable(prism-formats-test tests/formats.cpp)
 target_link_libraries(prism-formats-test PRIVATE prism_engine)
 target_compile_options(prism-formats-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})

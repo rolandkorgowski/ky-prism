@@ -39,8 +39,13 @@ public:
   void focusEntries();
   void stop();
   void refreshThumbnails();
+  // Lets go of thumbnails that are not on screen (memory runs short).
+  void releaseMemory();
+  // No worker is running; destroying the pane then never waits.
+  bool idle() const;
   // Test / diagnostics access.
   int count() const;
+  int textureKiB() const;
   QStringList names() const;
   bool scanning() const;
   bool activateRow(int row);

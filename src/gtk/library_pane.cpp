@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "language.h"
 #include "media_types.h"
+#include "path_probe.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
@@ -143,7 +144,9 @@ struct LibraryPane::Impl : QObject {
   QTimer rescanDelay, rebindDelay, columnsDelay;
   QString pendingSelect;
   std::unordered_set<Cell *> bound;
-  QCache<qint64, TextureHolder> textures{2000};
+  // KiB. A texture keeps the pixels of its thumbnail (up to 1 MiB) even after
+  // ThumbnailCache let them go, so the limit is their size, not their number.
+  QCache<qint64, TextureHolder> textures{128 * 1024};
   std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
   Impl(LibraryPane *owner, ThumbnailCache *thumbs, bool photos)
@@ -265,6 +268,9 @@ struct LibraryPane::Impl : QObject {
       scan();
       return;
     }
+    if (changes.directories().isEmpty() &&
+        PathProbe::isDir(directory) == PathProbe::Answer::Yes)
+      changes.addPath(directory);
     if (!sameListing(entries, result.entries)) {
       const auto keep = selectedPaths();
       entries = std::move(result.entries);
@@ -300,7 +306,8 @@ struct LibraryPane::Impl : QObject {
     GdkTexture *texture = holder->texture;
     // The cell keeps its own reference; eviction here never frees a visible one.
     g_object_ref(texture);
-    textures.insert(key, holder);
+    textures.insert(key, holder,
+                    std::max(1, int(keep->sizeInBytes() / 1024)));
     g_object_unref(texture);
     return textures.contains(key) ? texture : nullptr;
   }
@@ -1021,13 +1028,17 @@ void LibraryPane::setDirectory(const QString &absolutePath) {
   d->pendingSelect.clear();
   d->entries.clear();
   d->publish({});
-  if (QFileInfo(absolutePath).isDir())
+  // A disk that does not answer now is watched once its listing arrives.
+  if (PathProbe::isDir(absolutePath) == PathProbe::Answer::Yes)
     d->changes.addPath(absolutePath);
   if (d->cache)
     d->cache->discardRequests();
   d->scan();
 }
 void LibraryPane::refresh() { d->scan(); }
+void LibraryPane::releaseMemory() { d->textures.clear(); }
+int LibraryPane::textureKiB() const { return d->textures.totalCost(); }
+bool LibraryPane::idle() const { return !d->pool.activeThreadCount(); }
 void LibraryPane::setSort(int column, bool descending) {
   if (d->sortColumn == column && d->descending == descending)
     return;
