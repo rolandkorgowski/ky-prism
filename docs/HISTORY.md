@@ -98,6 +98,19 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   około 0,11 s, w tle). Usuwa wtedy najstarsze rekordy do 95 % limitu.
   `PRISM_THUMB_DISK_MIB` ustawia inny limit.
 
+### Miniatury bez karty NVIDIA (AMD, Intel) i miniatury RAW, HEIC, PNG
+
+- Miniatura zdjęcia bez wbudowanego profilu kolorów kosztowała około 25 ms
+  procesora, z czego dekodowanie tylko 1–8 ms. Program prosił libvips o wynik
+  w sRGB, a libvips przeliczał wtedy piksele, które już są w sRGB, przez Lab
+  i z powrotem. Teraz prosi o to tylko dla zdjęć z własnym profilem oraz dla
+  CMYK, Lab i podobnych.
+- Porównanie 29 plików (JPEG, PNG, TIFF, WebP, AVIF; 8 i 16 bitów, z profilem
+  i bez, uszkodzony profil, CMYK, szarość, przezroczystość): każda miniatura
+  jest identyczna co do piksela. JPEG 2 Mpx: 8 ms zamiast 30 ms.
+- Duże zdjęcia bez GPU: procesor pracuje o 15–35 % krócej (12 Mpx: 49 ms
+  zamiast 74 ms na miniaturę).
+
 ## 0.19.2 — migający czas filmów w dużych folderach
 
 - Zgłoszenie (nagranie ekranu): w bibliotece miniatur podpis filmu skakał

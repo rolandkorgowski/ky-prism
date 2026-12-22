@@ -47,6 +47,25 @@ const char *thumbnailProfileOption() {
   }();
   return name;
 }
+// Without an embedded profile RGB and grey pixels already are sRGB. Asked for
+// an sRGB output all the same, vips_thumbnail takes them through Lab and
+// back: the same picture for 25 ms instead of 5. So the profile is only named
+// for pictures that have one of their own, and for CMYK, Lab and the like.
+const char *profileOptionFor(const VImage &header) {
+  switch (header.interpretation()) {
+  case VIPS_INTERPRETATION_sRGB:
+  case VIPS_INTERPRETATION_RGB:
+  case VIPS_INTERPRETATION_RGB16:
+  case VIPS_INTERPRETATION_B_W:
+  case VIPS_INTERPRETATION_GREY16:
+    if (!header.get_typeof(VIPS_META_ICC_NAME))
+      return nullptr;
+    break;
+  default:
+    break;
+  }
+  return thumbnailProfileOption();
+}
 void cancelled(const std::shared_ptr<std::atomic_bool> &t) {
   if (t->load())
     throw std::runtime_error("Anulowano miniaturę");
@@ -104,7 +123,7 @@ VImage memoryThumb(void *data, size_t length, int edge, int orientation = 1) {
   VipsImage *p = nullptr;
   if (vips_thumbnail_buffer(data, length, &p, edge, "height", edge, "size",
                             VIPS_SIZE_DOWN, "fail_on", VIPS_FAIL_ON_ERROR,
-                            "no_rotate", true, thumbnailProfileOption(), "srgb",
+                            "no_rotate", true, profileOptionFor(check), "srgb",
                             nullptr))
     throw vips::VError();
   VImage result(p);
@@ -275,7 +294,7 @@ QImage decodeThumbnail(const QString &path, int edge,
   VipsImage *thumb = nullptr;
   int rc = vips_thumbnail_source(source, &thumb, edge, "height", edge, "size",
                                  VIPS_SIZE_DOWN, "fail_on", VIPS_FAIL_ON_ERROR,
-                                 thumbnailProfileOption(), "srgb", nullptr);
+                                 profileOptionFor(image), "srgb", nullptr);
 
   if (rc)
     throw vips::VError();

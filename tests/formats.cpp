@@ -12,6 +12,7 @@
 #include <QImage>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
@@ -242,6 +243,49 @@ int decoderMissing(const QString &path) {
 }
 } // namespace
 
+// A photo without a profile is taken as sRGB as it is. The thumbnail must look
+// like that of the same photo with an sRGB profile, and grey must stay grey.
+void untagged(const QString &dir) {
+  using vips::VImage;
+  const auto option = [] { return VImage::option(); };
+  auto noise = VImage::gaussnoise(60, 40, option()->set("mean", 128)
+                                              ->set("sigma", 60)
+                                              ->set("seed", 5))
+                   .resize(20);
+  auto rgb = noise.bandjoin(noise.rot180() * 0.9 + 10)
+                 .bandjoin(noise.fliphor() * 0.8 + 40)
+                 .cast(VIPS_FORMAT_UCHAR)
+                 .copy(option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+  auto tagged = rgb.copy();
+  VipsBlob *profile = nullptr;
+  if (!vips_icc_present() || vips_profile_load("srgb", &profile, nullptr))
+    return vips_error_clear();
+  size_t length = 0;
+  const void *data = vips_blob_get(profile, &length);
+  vips_image_set_blob_copy(tagged.get_image(), VIPS_META_ICC_NAME, data, length);
+  vips_area_unref(VIPS_AREA(profile));
+  rgb.write_to_file((dir + "/untagged.png").toUtf8().constData());
+  tagged.write_to_file((dir + "/tagged.png").toUtf8().constData());
+  rgb.extract_band(1)
+      .copy(option()->set("interpretation", VIPS_INTERPRETATION_B_W))
+      .write_to_file((dir + "/grey.png").toUtf8().constData());
+  const auto a = thumb(dir + "/untagged.png", 256),
+             b = thumb(dir + "/tagged.png", 256),
+             grey = thumb(dir + "/grey.png", 256);
+  int worst = a.size() == b.size() && !a.isNull() ? 0 : 255, tint = 0;
+  for (int y = 0; !worst && y < a.height(); ++y)
+    for (int x = 0; x < a.width() * 4; ++x)
+      worst = std::max(worst, std::abs(a.constScanLine(y)[x] - b.constScanLine(y)[x]));
+  for (int y = 0; y < grey.height(); ++y)
+    for (int x = 0; x < grey.width(); ++x) {
+      const auto pixel = grey.pixelColor(x, y);
+      tint = std::max({tint, std::abs(pixel.red() - pixel.green()),
+                       std::abs(pixel.red() - pixel.blue())});
+    }
+  check(worst <= 1, "a photo without a profile is shown as sRGB");
+  check(!grey.isNull() && tint <= 1, "a grey photo stays grey");
+}
+
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (VIPS_INIT(argv[0]))
@@ -276,6 +320,8 @@ int main(int argc, char **argv) {
                 .startsWith("Obsługiwane:") &&
             unsupportedFormat("jpg", nullptr).startsWith("Obsługiwane:"),
         "unsupported format messages");
+
+  untagged(dir);
 
   // Orientation 6 as libvips metadata and as a raw EXIF block, so the files
   // carry it also where libvips has no libexif.
