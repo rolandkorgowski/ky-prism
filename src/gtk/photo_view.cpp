@@ -3,6 +3,7 @@
 #include "icons.h"
 #include "language.h"
 #include "nvjpeg_backend.h"
+#include "photo_turn.h"
 #include "shaders.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -56,8 +57,12 @@ struct PhotoView::Impl : QObject {
   quint64 gpuLimit = fullGpuLimit, gpuBytes = 0, clock = 0,
           generation = 0;
   int fbWidth = 0, fbHeight = 0, simulatedFailures = 0;
-  // View state (logical pixels)
+  // The photo as it was read, the quarter turns clockwise it is shown with,
+  // and its size as shown. Tiles and textures belong to the photo as read.
+  QSize stored;
+  int turns = 0;
   QSize dimensions;
+  // View state (logical pixels)
   double zoom = 1.0, zoomTarget = 1.0, zoomFrom = 0, zoomTo = 0;
   QPointF offset, dragOrigin, pointer, zoomAnchor, zoomPoint;
   bool dragging = false, fitMode = true, pendingOpen = false,
@@ -290,6 +295,10 @@ struct PhotoView::Impl : QObject {
     textures.clear();
     gpuBytes = 0;
   }
+  void setStored(QSize size) {
+    stored = size;
+    dimensions = PhotoTurn::size(stored, turns);
+  }
   QSet<QString> shownKeys() const {
     QSet<QString> keys;
     for (const auto &t : visibleTiles())
@@ -318,17 +327,19 @@ struct PhotoView::Impl : QObject {
       return result;
     double physical = zoom * dpr();
     int level = std::clamp(int(std::floor(std::log2(1.0 / physical))), 0, 24);
-    double divisor = std::ldexp(1.0, level), step = 512 * divisor * zoom;
+    double divisor = std::ldexp(1.0, level), step = 512 * divisor;
     int cols = int(std::ceil(
-        std::max(1.0, std::round(dimensions.width() / divisor)) / 512));
+        std::max(1.0, std::round(stored.width() / divisor)) / 512));
     int rows = int(std::ceil(
-        std::max(1.0, std::round(dimensions.height() / divisor)) / 512));
-    int x0 = std::clamp(int(std::floor(-offset.x() / step)), 0, cols - 1);
-    int y0 = std::clamp(int(std::floor(-offset.y() / step)), 0, rows - 1);
-    int x1 = std::clamp(int(std::floor((width() - offset.x()) / step)), 0,
-                        cols - 1);
-    int y1 = std::clamp(int(std::floor((height() - offset.y()) / step)), 0,
-                        rows - 1);
+        std::max(1.0, std::round(stored.height() / divisor)) / 512));
+    // The part of the photo on screen, in pixels of the photo as it was read.
+    const QRectF part =
+        PhotoTurn::rect(QRectF(-offset / zoom, QSizeF(width(), height()) / zoom),
+                        dimensions, -turns);
+    int x0 = std::clamp(int(std::floor(part.left() / step)), 0, cols - 1);
+    int y0 = std::clamp(int(std::floor(part.top() / step)), 0, rows - 1);
+    int x1 = std::clamp(int(std::floor(part.right() / step)), 0, cols - 1);
+    int y1 = std::clamp(int(std::floor(part.bottom() / step)), 0, rows - 1);
     for (int y = y0; y <= y1 && result.size() < 512; ++y)
       for (int x = x0; x <= x1 && result.size() < 512; ++x)
         result.append({level, x, y, {}});
@@ -340,12 +351,17 @@ struct PhotoView::Impl : QObject {
                      });
     return result;
   }
+  // Where a tile is on screen.
   QRectF tileRect(const Tile &t) const {
-    double divisor = std::ldexp(1.0, t.level), s = divisor * zoom;
-    int w = std::max(1, int(std::round(dimensions.width() / divisor)));
-    int h = std::max(1, int(std::round(dimensions.height() / divisor)));
-    return {offset.x() + t.x * 512 * s, offset.y() + t.y * 512 * s,
-            std::min(512, w - t.x * 512) * s, std::min(512, h - t.y * 512) * s};
+    double divisor = std::ldexp(1.0, t.level);
+    int w = std::max(1, int(std::round(stored.width() / divisor)));
+    int h = std::max(1, int(std::round(stored.height() / divisor)));
+    const QRectF shown = PhotoTurn::rect(
+        QRectF(t.x * 512 * divisor, t.y * 512 * divisor,
+               std::min(512, w - t.x * 512) * divisor,
+               std::min(512, h - t.y * 512) * divisor),
+        stored, turns);
+    return {offset + shown.topLeft() * zoom, shown.size() * zoom};
   }
   void setCpuPreview(const QImage &image) {
     cpuPreview = image;
@@ -513,9 +529,17 @@ struct PhotoView::Impl : QObject {
       float l = float(2 * r.left() / w - 1), rr = float(2 * r.right() / w - 1);
       float top = float(1 - 2 * r.top() / h),
             bottom = float(1 - 2 * r.bottom() / h);
-      const float vertices[] = {l,  top,    u0, v0, l,  bottom, u0, v1,
-                                rr, bottom, u1, v1, l,  top,    u0, v0,
-                                rr, bottom, u1, v1, rr, top,    u1, v0};
+      // Corners clockwise from the top left; a turned photo shows another
+      // corner of the texture there.
+      const float us[] = {u0, u1, u1, u0}, vs[] = {v0, v0, v1, v1};
+      const int tl = PhotoTurn::sourceCorner(0, turns),
+                tr = PhotoTurn::sourceCorner(1, turns),
+                br = PhotoTurn::sourceCorner(2, turns),
+                bl = PhotoTurn::sourceCorner(3, turns);
+      const float vertices[] = {
+          l,  top,    us[tl], vs[tl], l,  bottom, us[bl], vs[bl],
+          rr, bottom, us[br], vs[br], l,  top,    us[tl], vs[tl],
+          rr, bottom, us[br], vs[br], rr, top,    us[tr], vs[tr]};
       glBindTexture(GL_TEXTURE_2D, tex.id);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
                       tex.level == 0 && exactPixels ? GL_NEAREST : GL_LINEAR);
@@ -549,8 +573,8 @@ struct PhotoView::Impl : QObject {
         continue;
       float u0 = t.x ? 1.0f / tex.w : 0.0f, v0 = t.y ? 1.0f / tex.h : 0.0f;
       double div = std::ldexp(1.0, t.level);
-      int iw = std::max(1, int(std::round(dimensions.width() / div))),
-          ih = std::max(1, int(std::round(dimensions.height() / div)));
+      int iw = std::max(1, int(std::round(stored.width() / div))),
+          ih = std::max(1, int(std::round(stored.height() / div)));
       float u1 = float((t.x ? 1 : 0) + std::min(512, iw - t.x * 512)) / tex.w,
             v1 = float((t.y ? 1 : 0) + std::min(512, ih - t.y * 512)) / tex.h;
       draw(tex, r, u0, v0, u1, v1);
@@ -579,15 +603,25 @@ struct PhotoView::Impl : QObject {
       g_bytes_unref(bytes);
     }
     const QRectF r(offset, QSizeF(dimensions) * zoom);
-    graphene_rect_t bounds = Gx::rect(
-        float(r.x()), float(r.y()), float(r.width()), float(r.height()));
+    const QSizeF unturned = QSizeF(stored) * zoom;
+    graphene_rect_t bounds =
+        Gx::rect(0, 0, float(unturned.width()), float(unturned.height()));
+    // The corner of the picture where the photo as read begins.
+    const graphene_point_t origin =
+        Gx::point(float(turns == 1 || turns == 2 ? r.right() : r.left()),
+                  float(turns >= 2 ? r.bottom() : r.top()));
     gtk_snapshot_push_clip(snapshot, &all);
     // Same rule without OpenGL, when the preview holds every photo pixel.
     const bool exact =
-        !smooth && cpuPreview.size() == dimensions && zoom * dpr() >= 1.0 - 1e-9;
+        !smooth && cpuPreview.size() == stored && zoom * dpr() >= 1.0 - 1e-9;
+    gtk_snapshot_save(snapshot);
+    gtk_snapshot_translate(snapshot, &origin);
+    if (turns)
+      gtk_snapshot_rotate(snapshot, 90.0f * float(turns));
     gtk_snapshot_append_scaled_texture(
         snapshot, cpuTexture, exact ? GSK_SCALING_FILTER_NEAREST : GSK_SCALING_FILTER_LINEAR,
         &bounds);
+    gtk_snapshot_restore(snapshot);
     gtk_snapshot_pop(snapshot);
   }
 
@@ -625,7 +659,7 @@ struct PhotoView::Impl : QObject {
                           if (gen != generation || token->load() ||
                               !workInFlight)
                             return;
-                          dimensions = preview.size;
+                          setStored(preview.size);
                           upload({-1, 0, 0, preview.preview});
                           if (failed)
                             return; // its message stays
@@ -670,8 +704,15 @@ struct PhotoView::Impl : QObject {
         }));
         return;
       }
-    emitStatus(QString("Gotowe • RAM cache ≤256 MiB • GPU kafelki %1 MiB")
-                   .arg(gpuBytes / 1048576));
+    static constexpr const char *turned[] = {
+        "Gotowe • obrócone o 90° w prawo, plik bez zmian (Ctrl+E zapisze kopię)",
+        "Gotowe • obrócone o 180°, plik bez zmian (Ctrl+E zapisze kopię)",
+        "Gotowe • obrócone o 90° w lewo, plik bez zmian (Ctrl+E zapisze kopię)"};
+    if (turns)
+      emitStatus(turned[turns - 1]);
+    else
+      emitStatus(QString("Gotowe • RAM cache ≤256 MiB • GPU kafelki %1 MiB")
+                     .arg(gpuBytes / 1048576));
   }
   void finishWork() {
     auto r = watcher.result();
@@ -692,7 +733,7 @@ struct PhotoView::Impl : QObject {
     if (r.loaded) {
       setLoading(false);
       bool first = dimensions.isEmpty();
-      dimensions = r.info.size;
+      setStored(r.info.size);
       upload({-1, 0, 0, r.info.preview});
       if (failed)
         return;
@@ -1002,7 +1043,8 @@ bool PhotoView::busy() const {
 void PhotoView::release() {
   stop();
   d->pendingOpen = false;
-  d->dimensions = {};
+  d->turns = 0;
+  d->setStored({});
   d->pendingPreview = {};
   d->setCpuPreview({});
   ++d->generation;
@@ -1015,7 +1057,8 @@ void PhotoView::release() {
 void PhotoView::releaseMemory() { d->dropHiddenTextures(); }
 void PhotoView::failUploads(int count) { d->simulatedFailures = count; }
 void PhotoView::limitTextures(quint64 bytes) { d->gpuLimit = bytes; }
-void PhotoView::open(const QString &path, const QString &displayProfile) {
+void PhotoView::open(const QString &path, const QString &displayProfile,
+                     int quarters) {
   // Memory that was missing for the last photo may be free again.
   if (d->outOfMemory)
     d->failed = d->outOfMemory = false;
@@ -1038,7 +1081,8 @@ void PhotoView::open(const QString &path, const QString &displayProfile) {
   ++d->generation;
   d->pendingOpen = true;
   d->setLoading(true);
-  d->dimensions = {};
+  d->turns = PhotoTurn::normal(quarters);
+  d->setStored({});
   d->dropTextures();
   d->emitStatus("Odczyt i profilowanie kolorów…");
   d->update();
@@ -1124,6 +1168,29 @@ void PhotoView::pan(QPointF delta) {
   d->fitMode = false;
   d->offset += delta;
   d->offset = nativeAligned(d->offset, d->zoom, d->dpr());
+  d->request();
+}
+int PhotoView::turns() const { return d->turns; }
+void PhotoView::turn(int quarters) {
+  quarters = PhotoTurn::normal(quarters);
+  if (!quarters)
+    return;
+  d->zoomAnimation.stop();
+  d->dragging = false; // it began in the photo as it was shown before
+  d->sidewaysCarry = 0;
+  d->turns = PhotoTurn::normal(d->turns + quarters);
+  if (d->dimensions.isEmpty())
+    return; // still loading: shown turned when it is ready
+  // What is in the middle of the view stays there.
+  const QPointF middle(d->width() / 2.0, d->height() / 2.0);
+  const QPointF kept = PhotoTurn::point((middle - d->offset) / d->zoom,
+                                        d->dimensions, quarters);
+  d->setStored(d->stored);
+  if (d->fitMode) {
+    fit();
+    return;
+  }
+  d->offset = nativeAligned(middle - kept * d->zoom, d->zoom, d->dpr());
   d->request();
 }
 bool PhotoView::scrollSideways(double pixels) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.22.1 LANGUAGES CXX)
+project(KyPrism VERSION 0.23.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # C++20 as this program uses it: GCC 11, Clang 16. An older one would end in
@@ -59,7 +59,7 @@ add_library(prism_engine STATIC
  src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
  src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp
  src/tiff_rows.cpp
- src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/print_layout.cpp
+ src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/turned_copy.cpp src/print_layout.cpp
  src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
  src/system_memory.cpp)
 target_include_directories(prism_engine PUBLIC src)
@@ -275,6 +275,11 @@ set_tests_properties(duplicates PROPERTIES TIMEOUT 180)
 add_executable(prism-exif-orientation-test tests/exif_orientation.cpp)
 target_link_libraries(prism-exif-orientation-test PRIVATE prism_engine)
 add_test(NAME exif_orientation COMMAND prism-exif-orientation-test)
+add_executable(prism-photo-turn-test tests/photo_turn.cpp)
+target_link_libraries(prism-photo-turn-test PRIVATE prism_engine)
+target_compile_options(prism-photo-turn-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})
+add_test(NAME photo_turn COMMAND prism-photo-turn-test)
+set_tests_properties(photo_turn PROPERTIES TIMEOUT 120 ENVIRONMENT "PRISM_JPEG_BACKEND=cpu")
 add_executable(prism-raster-source-test tests/raster_source.cpp)
 target_link_libraries(prism-raster-source-test PRIVATE prism_engine)
 target_compile_options(prism-raster-source-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})

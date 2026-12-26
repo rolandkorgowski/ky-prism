@@ -2,6 +2,7 @@
 // What decoding a whole JPEG photograph into memory needs, whether the NVIDIA
 // card or all processor cores do it.
 #include <QByteArray>
+#include <QFile>
 #include <QSize>
 #include <QString>
 #include <QtGlobal>
@@ -16,6 +17,7 @@ int threads(int most);
 // The first MiB of the file, more when the notes in front of the pixels are
 // longer.
 QByteArray beginning(const QString &path);
+QByteArray beginning(QFile &file); // opened, at its start
 // The whole file in memory of our own: avoids SIGBUS when an original is cut
 // short meanwhile. Throws, also when cancelled. A large file for the photo
 // someone waits for may be read by several `readers`. Throws when it is longer

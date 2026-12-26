@@ -20,6 +20,8 @@ void tip(GtkWidget *widget, const QString &source);
 void placeholder(GtkWidget *entry, const QString &source);
 void title(GtkWindow *window, const QString &source);
 void accessible(GtkWidget *widget, const QString &source);
+// Lets the caption of a button give way ("Otw…") where the room runs out.
+void shrinks(GtkWidget *button);
 QString sourceText(GtkWidget *label);
 // Arbitrary re-render hook, removed automatically with `owner`.
 void dynamic(GtkWidget *owner, Gx::Callback apply);

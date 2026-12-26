@@ -124,6 +124,10 @@ void literalTitle(GtkWindow *window, const QString &verbatim) {
   e.hasTitle = false;
   gtk_window_set_title(window, Gx::u8(verbatim).constData());
 }
+void shrinks(GtkWidget *button) {
+  if (auto *label = g_object_get_data(G_OBJECT(button), labelKey))
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+}
 QString sourceText(GtkWidget *label) {
   const auto it = registry().constFind(label);
   return it == registry().cend() ? QString() : it->text;

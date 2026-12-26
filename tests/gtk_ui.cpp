@@ -2,6 +2,8 @@
 // actions on the session's display; exits 77 (skip) when no display exists.
 //   prism-gtk-test                    assertions only
 //   prism-gtk-test --screenshots DIR  additionally renders PNGs for review
+//   prism-gtk-test --turning          only the turning of photos; with
+//                    PRISM_GTK_GL=0 also without OpenGL
 //   prism-gtk-test --readme-shot PHOTOS OUT.png  main window for the README
 //   prism-gtk-test --stress ROUNDS  memory growth and main-loop stalls while
 //                    copying a 24 Mpx photo to the clipboard and exporting it
@@ -2623,7 +2625,7 @@ void videoScenario(const QString &work) {
   pump(500);
   check(!window.videoView()->playing(), "without autoplay the video waits");
   for (const char *action : {"copyImage", "print", "compare", "zoomIn", "fit",
-                             "heart"})
+                             "heart", "rotateLeft", "rotateRight"})
     check(!window.trigger(action) &&
               window.statusText() == "Ta funkcja działa tylko dla zdjęć.",
           "photo-only action refused on a video");
@@ -2733,6 +2735,287 @@ void videoScenario(const QString &work) {
   std::cout << "Filmy: scenariusz wykonany" << std::endl;
 }
 // README picture: English UI, thumbnails of PHOTOS, the first photo open.
+// Turning a photo by R, Shift+R, the toolbar and the menu: what is on screen
+// is compared, pixel by pixel, with the photo turned by plain arithmetic.
+void turningScenario(const QString &work) {
+  const QString dir = work + "/obracanie";
+  QDir().mkpath(dir);
+  // Larger than a tile and no multiple of one; every pixel tells its place.
+  const QSize photo(1301, 701);
+  auto colourAt = [photo](int x, int y) {
+    return QColor(255 * x / (photo.width() - 1), 255 * y / (photo.height() - 1),
+                  x < 325 && y < 175 ? 255 : 0);
+  };
+  const QString first = dir + "/1.png", second = dir + "/2.jpg";
+  {
+    QImage picture(photo, QImage::Format_RGB888);
+    for (int y = 0; y < photo.height(); ++y)
+      for (int x = 0; x < photo.width(); ++x)
+        picture.setPixelColor(x, y, colourAt(x, y));
+    check(picture.save(first), "turning fixture");
+    solid(second, 640, 480, {200, 40, 30});
+  }
+  PrismWindow window;
+  window.show();
+  auto *gtkWindow = window.window();
+  waitFor([&] { return gtk_widget_get_mapped(GTK_WIDGET(gtkWindow)); },
+          "turning window mapped");
+  check(!window.primaryView()->turns() && window.trigger("rotateRight") &&
+            window.statusText() == "Najpierw otwórz zdjęcie.",
+        "nothing to turn without a photo");
+  auto *view = window.primaryView();
+  auto *area = findType(view->widget(), GTK_TYPE_GL_AREA);
+  auto settled = [&](const char *what) {
+    waitFor([&] { return !view->busy() && !view->imageSize().isEmpty() &&
+                         window.statusText().startsWith("Gotowe"); }, what);
+    // The canvas has several buffers; each must hold the latest picture.
+    for (int i = 0; i < 4 && area; ++i) {
+      gtk_gl_area_queue_render(GTK_GL_AREA(area));
+      pump(50);
+    }
+    pump(60);
+  };
+  // The largest difference on screen from the photo turned by `quarters`.
+  auto wrong = [&](int quarters, int tolerance) {
+    const bool gl = view->hardwareReady();
+    const QImage frame = gl ? view->framebuffer() : render(view->widget());
+    if (frame.isNull())
+      return QString("no picture");
+    const double scale = double(frame.width()) / view->logicalSize().width();
+    const QRectF there = view->displayedImageRect();
+    const QSizeF shown(view->imageSize());
+    int seen = 0, different = 0;
+    QString report;
+    for (int fy = 1; fy < frame.height(); fy += 7)
+      for (int fx = 1; fx < frame.width(); fx += 7) {
+        const QPointF p(((fx + 0.5) / scale - there.x()) / there.width() * shown.width(),
+                        ((fy + 0.5) / scale - there.y()) / there.height() * shown.height());
+        if (p.x() < 3 || p.y() < 3 || p.x() > shown.width() - 3 ||
+            p.y() > shown.height() - 3)
+          continue;
+        // Back to the photo as it was read, one turn after another.
+        double x = p.x(), y = p.y();
+        double width = shown.width(), height = shown.height();
+        for (int i = 0; i < quarters; ++i) {
+          const double before = x;
+          x = y;
+          y = width - before;
+          std::swap(width, height);
+        }
+        // The edge of the blue corner is blurred when the photo is reduced.
+        if (tolerance > 2 && ((std::abs(x - 325) < 8 && y < 185) ||
+                              (std::abs(y - 175) < 8 && x < 335)))
+          continue;
+        const QColor want = colourAt(int(x), int(y)),
+                     got = QColor::fromRgba(frame.pixel(fx, fy));
+        ++seen;
+        if (!near(got.red(), want.red(), tolerance) ||
+            !near(got.green(), want.green(), tolerance) ||
+            !near(got.blue(), want.blue(), tolerance)) {
+          if (!different++)
+            report = QString("%1,%2: %3 instead of %4")
+                         .arg(fx).arg(fy).arg(got.name(), want.name());
+        }
+      }
+    if (seen < 1000)
+      return QString("only %1 pixels").arg(seen);
+    return different ? QString("%1 of %2 differ, %3").arg(different).arg(seen).arg(report)
+                     : QString();
+  };
+  auto same = [&](int quarters, int tolerance, const char *what) {
+    const QString problem = wrong(quarters, tolerance);
+    check(problem.isEmpty(),
+          qPrintable(QString("%1, %2×: %3").arg(what).arg(quarters).arg(problem)));
+  };
+  window.open(first);
+  settled("photo to turn");
+  const bool gl = qEnvironmentVariable("PRISM_GTK_GL") != "0";
+  check(view->hardwareReady() == gl, "the renderer that was asked for");
+  check(view->imageSize() == photo, "the photo's own size");
+  same(0, 4, "fitted");
+  auto *canvas = view->focusWidget();
+  const char *statuses[] = {"Gotowe • RAM", "Gotowe • obrócone o 90° w prawo",
+                            "Gotowe • obrócone o 180°",
+                            "Gotowe • obrócone o 90° w lewo"};
+  for (int quarters = 1; quarters <= 4; ++quarters) {
+    check(keyShortcut(canvas, GDK_KEY_r, true), "R turns right");
+    settled("turned right");
+    const int now = quarters % 4;
+    check(view->turns() == now &&
+              view->imageSize() == (now % 2 ? photo.transposed() : photo),
+          "the size turns with the photo");
+    check(!gl || window.statusText().startsWith(statuses[now]),
+          "the status names the turn");
+    const auto fitted = view->displayedImageRect();
+    const auto room = view->logicalSize();
+    check(fitted.width() <= room.width() + 0.5 &&
+              fitted.height() <= room.height() + 0.5 &&
+              (std::abs(fitted.width() - room.width()) < 1.0 ||
+               std::abs(fitted.height() - room.height()) < 1.0),
+          "a fitted photo stays fitted when turned");
+    same(now, 4, "fitted");
+    if (now == 1)
+      shot(content(gtkWindow), "40-turned-right");
+  }
+  check(boundKey(canvas, GDK_KEY_r, Gx::Shift), "Shift+R turns left");
+  settled("turned left");
+  check(view->turns() == 3, "one turn to the left");
+  same(3, 4, "fitted");
+  auto *right = buttonWithTip(content(gtkWindow), "Obróć zdjęcie w prawo");
+  auto *left = buttonWithTip(content(gtkWindow), "Obróć zdjęcie w lewo");
+  check(right && left && gtk_widget_is_sensitive(right), "the toolbar buttons");
+  g_signal_emit_by_name(right, "clicked");
+  settled("turned back");
+  check(view->turns() == 0, "the button turns right");
+
+  // 1:1: photo pixels meet screen pixels exactly in every turn, in the middle
+  // and at the edges, where the last tiles are not whole.
+  window.trigger("actual");
+  settled("1:1");
+  for (int quarters = 0; quarters <= 4; ++quarters) {
+    const int now = quarters % 4;
+    check(window.zoomText() == "100.0%", "1:1 stays 1:1");
+    same(now, gl ? 1 : 8, "1:1");
+    for (const QPointF way : {QPointF(420, 330), QPointF(-840, -660)}) {
+      view->pan(way);
+      settled("1:1, moved");
+      same(now, gl ? 1 : 8, "1:1 near an edge");
+    }
+    view->pan({420, 330});
+    settled("1:1, moved back");
+    // The middle of the view stays on the same place of the photo.
+    const QPointF middle(view->logicalSize().width() / 2.0,
+                         view->logicalSize().height() / 2.0);
+    auto place = [&] {
+      const auto r = view->displayedImageRect();
+      return QPointF((middle.x() - r.x()) / r.width(),
+                     (middle.y() - r.y()) / r.height());
+    };
+    const QPointF before = place();
+    window.trigger("rotateRight");
+    settled("1:1 turned");
+    const QPointF after = place(), wanted(1 - before.y(), before.x());
+    check(std::abs(after.x() - wanted.x()) < 0.005 &&
+              std::abs(after.y() - wanted.y()) < 0.005,
+          "the middle of the view stays");
+  }
+  window.trigger("rotateLeft");
+  window.trigger("fit");
+  settled("fitted again");
+  check(view->turns() == 0, "upright again");
+
+  // Turned before it is ready; kept while the photo stays, not for the next.
+  window.open(second);
+  settled("another photo");
+  window.open(first);
+  check(view->imageSize().isEmpty() && window.trigger("rotateRight"),
+        "turned while it loads");
+  settled("loaded turned");
+  check(view->turns() == 1 && view->imageSize() == photo.transposed(),
+        "a photo turned while it loads is shown turned");
+  same(1, 4, "loaded turned");
+  window.open(first);
+  settled("opened again");
+  check(view->turns() == 1, "the same photo keeps its turn");
+  window.trigger("newTab");
+  pump(200);
+  window.selectTab(0);
+  settled("back on the tab");
+  check(window.currentPhoto() == first && view->turns() == 1,
+        "the tab keeps the turn");
+  // In a comparison only the photo with the keyboard turns.
+  window.showComparison(second);
+  auto *other = window.secondaryView();
+  waitFor([&] { return !other->busy() && !other->imageSize().isEmpty(); },
+          "compared photo");
+  gtk_widget_grab_focus(other->focusWidget());
+  pump(100);
+  window.trigger("rotateRight");
+  pump(200);
+  check(other->turns() == 1 && other->imageSize() == QSize(480, 640) &&
+            view->turns() == 1,
+        "the compared photo turns alone");
+  shot(content(gtkWindow), "41-turned-comparison");
+  window.trigger("compare");
+  settled("comparison closed");
+  check(view->turns() == 1 && !other->turns(), "the first photo stays turned");
+
+  // The clipboard gets the turned picture, and not the file, which is not.
+  window.trigger("copyImage");
+  waitFor([&] { return !window.copyingToClipboard() &&
+                       window.statusText().startsWith("Skopiowano do schowka:"); },
+          "turned photo copied");
+  check(window.statusText() == "Skopiowano do schowka: 1.png (701 × 1301 px)",
+        "the copied picture is turned");
+  auto *formats = gdk_clipboard_get_formats(
+      gtk_widget_get_clipboard(GTK_WIDGET(gtkWindow)));
+  check(gdk_content_formats_contain_mime_type(formats, "image/png") &&
+            !gdk_content_formats_contain_mime_type(formats, "text/uri-list") &&
+            !gdk_content_formats_contain_mime_type(
+                formats, "x-special/gnome-copied-files"),
+        "no file that would show the photo unturned");
+
+  // Export saves a turned copy; the photo's file does not change.
+  const QByteArray untouched = bytesOf(first);
+  window.exportTo(dir + "/kopia");
+  waitFor([&] { return !window.exporting() &&
+                       window.statusText().startsWith("Zapisano obrócony obraz"); },
+          "turned copy saved");
+  check(QImage(dir + "/kopia.png").size() == photo.transposed(),
+        "the copy is turned");
+  window.exportTo(dir + "/kopia.jpg");
+  check(!window.exporting() && dialogOf(gtkWindow) &&
+            window.statusText().startsWith("Obrócone zdjęcie tego typu") &&
+            !QFile::exists(dir + "/kopia.jpg"),
+        "no copy with loss: the program says which types there are");
+  pump(300);
+  closeDialog(dialogOf(gtkWindow));
+  check(bytesOf(first) == untouched, "the photo's file is as it was");
+
+  // Printed as shown: the picture in the PDF is upright 701 × 1301.
+  auto tall = [&](const QString &pdf) {
+    const auto text = QString::fromLatin1(bytesOf(pdf));
+    const auto w = QRegularExpression("/Width (\\d+)").match(text),
+               h = QRegularExpression("/Height (\\d+)").match(text);
+    check(w.hasMatch() && h.hasMatch(), "a picture in the PDF");
+    return h.captured(1).toInt() > w.captured(1).toInt();
+  };
+  PrintOptions options;
+  options.autoRotate = false;
+  check(window.printToPdf(dir + "/obrocone.pdf", options), "turned print starts");
+  waitFor([&] { return !window.printing(); }, "turned photo printed", 60000);
+  check(tall(dir + "/obrocone.pdf"), "printed as it is shown");
+  window.trigger("rotateLeft");
+  settled("upright for printing");
+  check(window.printToPdf(dir + "/proste.pdf", options), "print starts");
+  waitFor([&] { return !window.printing(); }, "photo printed", 60000);
+  check(!tall(dir + "/proste.pdf"), "upright again on paper");
+
+  window.showPhotoMenu(200, 160);
+  pump(300);
+  GtkWidget *menu = openPopoverWith(GTK_WIDGET(gtkWindow), "Obróć w prawo");
+  check(menu != nullptr, "the photo menu offers turning");
+  shot(menu, "42-turn-menu");
+  check(pressIn(menu, "Obróć w lewo"), "turn from the menu");
+  settled("turned from the menu");
+  check(view->turns() == 3, "the menu turns left");
+  window.trigger("next");
+  settled("the next photo");
+  check(window.currentPhoto() == second && !view->turns() &&
+            view->imageSize() == QSize(640, 480),
+        "the next photo is upright");
+  int least = 0, natural = 0;
+  gtk_widget_measure(GTK_WIDGET(gtkWindow), GTK_ORIENTATION_HORIZONTAL, -1,
+                     &least, &natural, nullptr, nullptr);
+  check(least <= 1100 && natural <= 1200,
+        qPrintable(QString("the toolbar needs no wider window than before the "
+                           "turning buttons: %1, with whole captions %2")
+                       .arg(least).arg(natural)));
+  std::cout << "gtk ui: turning " << (gl ? "with OpenGL" : "without OpenGL")
+            << " ok, smallest window " << least << " px\n";
+  window.close();
+  waitFor([&] { return window.shuttingDown(); }, "turning window closed");
+}
 void readmeShot(const QString &photos, const QString &out) {
   PrismWindow window;
   gtk_window_set_default_size(window.window(), 1440, 900);
@@ -3067,7 +3350,10 @@ int main(int argc, char **argv) {
     qputenv("GSK_RENDERER", "gl");
   QString readmePhotos, readmeOut;
   int stressRounds = 0;
-  bool pointerDrags = false;
+  bool pointerDrags = false, turningOnly = false;
+  for (int i = 1; i < argc; ++i)
+    if (QString(argv[i]) == "--turning")
+      turningOnly = true;
   for (int i = 1; i < argc; ++i)
     if (QString(argv[i]) == "--xdotool-drag")
       pointerDrags = true;
@@ -3123,6 +3409,16 @@ int main(int argc, char **argv) {
       vips_shutdown();
       return result;
     }
+    if (turningOnly) {
+      PrismLanguage::initialize();
+      Theme::install();
+      turningScenario(home.path() + "/work");
+      Theme::shutdown();
+      NvjpegBackend::shutdown();
+      Document::clearSharedPreviews();
+      vips_shutdown();
+      return 0;
+    }
     if (!readmePhotos.isEmpty()) {
       PrismLanguage::initialize();
       Theme::install();
@@ -3153,6 +3449,7 @@ int main(int argc, char **argv) {
     scenario(photos, home.path() + "/config", home.path() + "/work");
     closeWhileTrashAsked(home.path() + "/work");
     videoScenario(home.path() + "/work");
+    turningScenario(home.path() + "/work");
     // Repeated construction/destruction: no worker or widget outlives a window.
     for (int i = 0; i < 3; ++i) {
       PrismWindow window;

@@ -2,6 +2,27 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.23.0 — obracanie zdjęć, naprawione zdjęcia RAW
+
+- Obracanie o 90° w prawo i w lewo: klawisze `R` i `Shift+R`, dwa przyciski na
+  pasku i menu pod prawym przyciskiem myszy. Obraca się tylko podgląd, do
+  otwarcia innego zdjęcia; plik zostaje bez zmian. W porównaniu obraca się
+  zdjęcie z fokusem. Obrót nie wczytuje zdjęcia od nowa: karta rysuje te same
+  kafelki w innym ułożeniu.
+- Schowek i wydruk dostają zdjęcie tak, jak je widać.
+- Eksport (`Ctrl+E`) zapisuje obróconą kopię bez utraty jakości. JPEG i TIFF
+  zachowują te same dane obrazu, zmienia się tylko orientacja zapisana w pliku
+  (nieliczne programy jej nie odczytują). PNG, WebP, HEIC i AVIF są zapisywane
+  jako obrócony PNG albo TIFF, RAW jako wywołany 16-bitowy TIFF albo PNG.
+  Kopia powstaje w pliku tymczasowym, jest sprawdzana i nigdy nie nadpisuje
+  istniejącego pliku.
+- Naprawione wyłączanie się programu przy otwarciu zdjęcia RAW. Błąd był
+  w wersjach od 0.20.0 do 0.22.1: przygotowanie szybkiego podglądu TIFF
+  sięgało po nagłówek, którego zdjęcie RAW nie ma. Żaden test nie otwierał
+  RAW-u, dlatego nikt tego nie zauważył. Teraz `formats` i `photo_turn`
+  otwierają mały plik DNG tworzony w teście.
+- Podpisy na pasku skracają się, gdy brakuje miejsca, więc mimo dwóch nowych
+  przycisków okno można zwęzić tak samo jak dotąd.
 
 ## 0.22.1 — nowe okno wyboru nośnika USB
 

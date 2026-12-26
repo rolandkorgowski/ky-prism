@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.22.1 LANGUAGES CXX)
+project(KyPrism VERSION 0.23.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
@@ -33,7 +33,7 @@ add_library(prism_engine STATIC
   src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
   src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
   src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp src/tiff_rows.cpp
-  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp
+  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/turned_copy.cpp
   src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
   src/system_memory.cpp)
 target_include_directories(prism_engine PUBLIC src)

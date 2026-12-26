@@ -20,6 +20,7 @@
 #include "system_memory.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
+#include "turned_copy.h"
 #include "ui_text.h"
 #include "video_view.h"
 #include "window_control.h"
@@ -41,6 +42,7 @@
 #include <QtConcurrent>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -48,6 +50,7 @@ namespace {
 struct TabState {
   QString file, directory, comparison;
   BrowserHistory history;
+  int turns = 0, comparisonTurns = 0; // quarter turns the photos are shown with
 };
 struct TabWidgets {
   GtkWidget *box = nullptr, *label = nullptr, *titleButton = nullptr;
@@ -70,6 +73,7 @@ struct ClipboardImage {
   QByteArray png;
   QSize size, original;
   bool cancelled = false;
+  bool turned = false; // the file itself shows another picture then
 };
 // Copy into a folder dropped on: the examination result.
 struct DropCheck {
@@ -195,6 +199,7 @@ struct PrismWindow::Impl : QObject {
   }
   GtkWidget *photoMenu = nullptr, *menuCopy = nullptr, *menuPath = nullptr,
             *menuExport = nullptr, *menuPrint = nullptr, *menuHeart = nullptr,
+            *menuTurnLeft = nullptr, *menuTurnRight = nullptr,
             *menuTrash = nullptr, *libraryMenu = nullptr,
             *libraryMenuPath = nullptr;
   std::unique_ptr<UsbAccess> usb;
@@ -514,7 +519,10 @@ struct PrismWindow::Impl : QObject {
   // focusPhoto: the chooser, a drop, favourites, the command line and a mouse
   // click on a file in the library hand the keyboard to the photograph;
   // Enter in the library list keeps it in the list.
-  void open(const QString &name, bool focusPhoto = false) {
+  // turns: quarter turns to show the photo with; without them a photo that is
+  // shown already keeps its own, and another one starts upright.
+  void open(const QString &name, bool focusPhoto = false,
+            std::optional<int> turns = {}) {
     if (isShuttingDown)
       return;
     trashNotice.clear();
@@ -538,6 +546,7 @@ struct PrismWindow::Impl : QObject {
       return;
     }
     browseFolderOf(name);
+    const QString before = path;
     path = QDir::cleanPath(QFileInfo(name).absoluteFilePath());
     if (MediaTypes::isVideo(path)) {
       openVideo(focusPhoto);
@@ -557,7 +566,8 @@ struct PrismWindow::Impl : QObject {
     gtk_label_set_text(GTK_LABEL(primaryCaption), Gx::u8(name8).constData());
     gtk_widget_set_tooltip_text(primaryCaption, Gx::u8(path).constData());
     Ui::metadata(exifText, "Odczyt metadanych…");
-    view->open(path, profile);
+    view->open(path, profile,
+               turns.value_or(path == before ? view->turns() : 0));
     setTabLabel(activeTabIndex, name8);
     if (activeTabIndex < int(tabWidgets.size()))
       gtk_widget_set_tooltip_text(tabWidgets[size_t(activeTabIndex)].box,
@@ -625,7 +635,7 @@ struct PrismWindow::Impl : QObject {
               std::max(100, gtk_widget_get_width(photoPair) / 2));
       });
   }
-  void showComparison(const QString &name) {
+  void showComparison(const QString &name, std::optional<int> turns = {}) {
     if (isShuttingDown)
       return;
     trashNotice.clear();
@@ -637,6 +647,7 @@ struct PrismWindow::Impl : QObject {
     }
     const bool startingPair = !gtk_widget_get_visible(comparePanel) ||
                               !gtk_widget_get_visible(primaryPanel);
+    const QString before = comparedPath;
     comparedPath = QDir::cleanPath(QFileInfo(name).absoluteFilePath());
     gtk_label_set_text(GTK_LABEL(compareCaption),
                        Gx::u8(QFileInfo(name).fileName()).constData());
@@ -647,7 +658,9 @@ struct PrismWindow::Impl : QObject {
     showPage(false);
     if (startingPair && !path.isEmpty())
       balancePhotoPanes();
-    compareView->open(comparedPath, profile);
+    compareView->open(
+        comparedPath, profile,
+        turns.value_or(comparedPath == before ? compareView->turns() : 0));
     if (path.isEmpty()) {
       selectedView = compareView.get();
       setTitles(QFileInfo(comparedPath).fileName());
@@ -859,8 +872,9 @@ struct PrismWindow::Impl : QObject {
   }
   void saveTab() {
     if (activeTabIndex >= 0 && activeTabIndex < tabStates.size())
-      tabStates[activeTabIndex] = {path, history.current(), comparedPath,
-                                   history};
+      tabStates[activeTabIndex] = {path,          history.current(), comparedPath,
+                                   history,       view->turns(),
+                                   compareView->turns()};
   }
   void selectTab(int index) {
     if (index < 0 || index >= tabStates.size() || index == activeTabIndex)
@@ -887,7 +901,7 @@ struct PrismWindow::Impl : QObject {
     if (!state.directory.isEmpty())
       browse(state.directory, false);
     if (!state.file.isEmpty())
-      open(state.file);
+      open(state.file, false, state.turns);
     else {
       view->release();
       showPage(true);
@@ -897,7 +911,7 @@ struct PrismWindow::Impl : QObject {
       Ui::metadata(exifText, {});
     }
     if (!state.comparison.isEmpty())
-      showComparison(state.comparison);
+      showComparison(state.comparison, state.comparisonTurns);
     switchingTab = false;
     updateStorage();
   }
@@ -1106,9 +1120,21 @@ struct PrismWindow::Impl : QObject {
     }
     duplicatesDialog->present();
   }
+  // Turns what is shown (in a comparison: the photo with the keyboard). The
+  // file stays as it is; Ctrl+E saves a turned copy.
+  void turnPhoto(int quarters) {
+    if (isShuttingDown)
+      return;
+    if (activePhoto().isEmpty()) {
+      setStatus("Najpierw otwórz zdjęcie.");
+      return;
+    }
+    activeView()->turn(quarters);
+  }
   // ------------------------------------------------- clipboard / export ---
   // The clipboard offers the photograph twice: as a PNG image (editors,
   // browsers, messengers) and as the file itself (file managers paste a copy).
+  // A turned photo is offered as the image only: its file is not turned.
   void copyToClipboard() {
     if (isShuttingDown)
       return;
@@ -1121,13 +1147,17 @@ struct PrismWindow::Impl : QObject {
     auto token = std::make_shared<std::atomic_bool>(false);
     clipboardCancel = token;
     setStatus(QString("Kopiowanie do schowka: %1…").arg(QFileInfo(photo).fileName()));
-    clipboardWatcher.setFuture(QtConcurrent::run(&clipboardPool, [photo, token] {
+    const int turns = activeView()->turns();
+    clipboardWatcher.setFuture(QtConcurrent::run(&clipboardPool, [photo, token, turns] {
       ClipboardImage result;
       result.path = photo;
+      result.turned = turns != 0;
       try {
         // Same decoder as the canvas (EXIF orientation, ICC), sRGB output.
         Document document;
-        result.original = document.open(photo, {}, token, {}, 256).size;
+        document.open(photo, {}, token, {}, 256);
+        document.turn(turns);
+        result.original = document.size();
         result.png = document.encodePng(clipboardPixels, &result.size);
       } catch (const std::exception &e) {
         result.error = QString::fromUtf8(e.what());
@@ -1194,14 +1224,19 @@ struct PrismWindow::Impl : QObject {
     GBytes *image = bytesOf(std::move(result.png));
     GBytes *uris = bytesOf(QByteArray(uri) + "\r\n");
     GBytes *gnome = bytesOf("copy\n" + QByteArray(uri));
-    GdkContentProvider *providers[] = {
-        gdk_content_provider_new_for_bytes("image/png", image),
-        gdk_content_provider_new_for_bytes("text/uri-list", uris),
-        gdk_content_provider_new_for_bytes("x-special/gnome-copied-files", gnome)};
+    GdkContentProvider *providers[3];
+    gsize offered = 0;
+    providers[offered++] = gdk_content_provider_new_for_bytes("image/png", image);
+    if (!result.turned) {
+      providers[offered++] =
+          gdk_content_provider_new_for_bytes("text/uri-list", uris);
+      providers[offered++] = gdk_content_provider_new_for_bytes(
+          "x-special/gnome-copied-files", gnome);
+    }
     g_bytes_unref(image);
     g_bytes_unref(uris);
     g_bytes_unref(gnome);
-    auto *content = gdk_content_provider_new_union(providers, 3);
+    auto *content = gdk_content_provider_new_union(providers, offered);
     gdk_clipboard_set_content(gtk_widget_get_clipboard(GTK_WIDGET(window)),
                               content);
     g_object_unref(content);
@@ -1219,7 +1254,8 @@ struct PrismWindow::Impl : QObject {
                     .arg(result.size.width())
                     .arg(result.size.height()));
   }
-  // Export = a byte-identical copy (EXIF included) under a chosen name.
+  // Export = a byte-identical copy (EXIF included) under a chosen name. A
+  // photo shown turned is saved so instead, without loss (TurnedCopy).
   void exportPhoto() {
     if (isShuttingDown)
       return;
@@ -1232,20 +1268,26 @@ struct PrismWindow::Impl : QObject {
       setStatus("Eksport już trwa.");
       return;
     }
+    const int turns = activeView()->turns();
     const QFileInfo info(photo);
     const QString folder =
         QFileInfo(exportFolder).isDir() ? exportFolder : info.absolutePath();
-    Dialogs::chooseSaveFile(window, "Eksportuj kopię zdjęcia", folder,
-                            info.fileName(),
-                            [this, photo, live = alive](QString target) {
-                              if (*live && !target.isEmpty() && !isShuttingDown)
-                                exportTo(photo, target);
-                            });
+    Dialogs::chooseSaveFile(
+        window, turns ? "Zapisz obróconą kopię zdjęcia" : "Eksportuj kopię zdjęcia",
+        folder,
+        turns ? info.completeBaseName() + "-" + Ui::tr("obrócone") + "." +
+                    TurnedCopy::suffix(photo)
+              : info.fileName(),
+        [this, photo, turns, live = alive](QString target) {
+          if (*live && !target.isEmpty() && !isShuttingDown)
+            exportTo(photo, target, turns);
+        });
   }
-  void exportTo(const QString &photo, QString target) {
+  void exportTo(const QString &photo, QString target, int turns) {
     if (isShuttingDown || photo.isEmpty() || exportWatcher.isRunning())
       return;
-    const QString suffix = QFileInfo(photo).suffix();
+    const QString suffix =
+        turns ? TurnedCopy::suffix(photo) : QFileInfo(photo).suffix();
     if (QFileInfo(target).suffix().isEmpty() && !suffix.isEmpty())
       target += "." + suffix;
     exportFolder = QFileInfo(target).absolutePath();
@@ -1259,6 +1301,18 @@ struct PrismWindow::Impl : QObject {
                            exportPhoto();
                        });
       setStatus(QString("Nie wyeksportowano: %1 już istnieje.").arg(target));
+      return;
+    }
+    if (const QString reason =
+            turns ? TurnedCopy::refusal(photo, target) : QString();
+        !reason.isEmpty()) {
+      Dialogs::message(window, "Inny rodzaj pliku", reason, target,
+                       {"&Anuluj", "Wybierz &inną nazwę"}, 1, 0,
+                       [this, live = alive](int choice) {
+                         if (*live && choice == 1 && !isShuttingDown)
+                           exportPhoto();
+                       });
+      setStatus(reason);
       return;
     }
     exportCancel->store(true);
@@ -1278,13 +1332,28 @@ struct PrismWindow::Impl : QObject {
           Qt::QueuedConnection);
     };
     exportWatcher.setFuture(
-        QtConcurrent::run(&exportPool, [photo, target, token, report] {
+        QtConcurrent::run(&exportPool, [photo, target, turns, token, report] {
           try {
-            FileOps::copy(photo, target, token, report);
-            return FileResult{{}, {}, target, false};
+            QString done = "Wyeksportowano kopię: %1";
+            if (!turns)
+              FileOps::copy(photo, target, token, report);
+            else
+              switch (TurnedCopy::write(photo, target, turns, token, report)) {
+              case TurnedCopy::Kind::Orientation:
+                done = "Zapisano obróconą kopię bez ponownej kompresji (obrót "
+                       "w polu orientacji): %1";
+                break;
+              case TurnedCopy::Kind::Pixels:
+                done = "Zapisano obrócony obraz bez utraty jakości: %1";
+                break;
+              case TurnedCopy::Kind::Developed:
+                done = "Zapisano obrócone zdjęcie RAW jako obraz 16-bitowy: %1";
+              }
+            return FileResult{{}, {}, done.arg(target), false};
           } catch (const std::exception &e) {
-            return FileResult{{}, QString::fromUtf8(e.what()), target,
-                              token->load()};
+            const QString reason = QString::fromUtf8(e.what()).left(2048);
+            vips_error_clear();
+            return FileResult{{}, reason, target, token->load()};
           }
         }));
   }
@@ -1295,9 +1364,9 @@ struct PrismWindow::Impl : QObject {
     if (result.cancelled)
       setStatus("Eksport anulowany.");
     else if (!result.error.isEmpty())
-      setStatus(QString("Eksport nieudany: %1").arg(result.error));
+      setStatus(QString("Eksport nieudany: %1").arg(Ui::tr(result.error)));
     else
-      setStatus(QString("Wyeksportowano kopię: %1").arg(result.message));
+      setStatus(result.message);
   }
   // Printing: the photos selected in the library, else the displayed one.
   QStringList photosToPrint() const {
@@ -1319,7 +1388,13 @@ struct PrismWindow::Impl : QObject {
       setStatus("Najpierw otwórz zdjęcie.");
       return false;
     }
-    printJob = std::make_unique<PhotoPrint>(window, photos);
+    // Photos shown turned are printed so.
+    QHash<QString, int> turns;
+    if (comparing())
+      turns.insert(comparedPath, compareView->turns());
+    if (!path.isEmpty() && view->turns())
+      turns.insert(path, view->turns());
+    printJob = std::make_unique<PhotoPrint>(window, photos, turns);
     printJob->status = [this, live = alive](const QString &text) {
       if (*live && !isShuttingDown)
         setStatus(text);
@@ -1371,6 +1446,9 @@ struct PrismWindow::Impl : QObject {
     menuPath = item("copyPath", "Kopiuj ścieżkę pliku", {}, "copyPath");
     menuExport = item("export", "Eksportuj kopię pliku…", "Ctrl+E", "export");
     menuPrint = item("print", "Drukuj…", "Ctrl+P", "print");
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    menuTurnLeft = item("rotateLeft", "Obróć w lewo", "Shift+R", "rotateLeft");
+    menuTurnRight = item("rotateRight", "Obróć w prawo", "R", "rotateRight");
     gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     menuHeart = item("heart", "Dodaj do ulubionych", "Ctrl+Shift+H", "heart");
     item("exif", "Informacje EXIF", "Ctrl+I", "exif");
@@ -1436,6 +1514,8 @@ struct PrismWindow::Impl : QObject {
     gtk_widget_set_sensitive(menuPath, photo);
     gtk_widget_set_sensitive(menuExport, photo);
     gtk_widget_set_sensitive(menuPrint, photo);
+    gtk_widget_set_sensitive(menuTurnLeft, photo);
+    gtk_widget_set_sensitive(menuTurnRight, photo);
     gtk_widget_set_sensitive(menuHeart, photo && !favorites->busy());
     gtk_widget_set_sensitive(menuTrash, photo);
     Ui::text(Ui::buttonLabel(menuHeart), heartIsSelected ? "Usuń z ulubionych"
@@ -1827,6 +1907,8 @@ struct PrismWindow::Impl : QObject {
     Ui::accessible(filesButton, "Pokaż lub schowaj bibliotekę");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(filesButton), TRUE);
     gtk_box_append(GTK_BOX(files), filesButton);
+    Ui::shrinks(open);
+    Ui::shrinks(filesButton);
     gtk_box_append(GTK_BOX(bar), files);
 
     auto *step = group();
@@ -1867,14 +1949,26 @@ struct PrismWindow::Impl : QObject {
 
     gtk_box_append(GTK_BOX(bar), expander());
 
+    auto *turn = group();
+    auto *turnLeft =
+        tool(turn, "rotateLeft", "",
+             "Obróć zdjęcie w lewo • Shift+R • plik bez zmian", "rotateLeft");
+    Ui::accessible(turnLeft, "Obróć zdjęcie w lewo");
+    auto *turnRight =
+        tool(turn, "rotateRight", "",
+             "Obróć zdjęcie w prawo • R • plik bez zmian", "rotateRight");
+    Ui::accessible(turnRight, "Obróć zdjęcie w prawo");
+    photoOnlyControls.push_back(turn);
+    gtk_box_append(GTK_BOX(bar), turn);
+
     auto *zoom = group();
     tool(zoom, "zoomOut", "", "Pomniejsz • −", "zoomOut");
     percent = gtk_label_new(nullptr);
     Gx::addClass(percent, "prism-zoom");
     gtk_box_append(GTK_BOX(zoom), percent);
     tool(zoom, "zoomIn", "", "Powiększ • +", "zoomIn");
-    tool(zoom, "fit", "Widok", "Wycentruj i dopasuj całe zdjęcie • Ctrl+0",
-         "fit");
+    Ui::shrinks(tool(zoom, "fit", "Widok",
+                     "Wycentruj i dopasuj całe zdjęcie • Ctrl+0", "fit"));
     auto *actual =
         tool(zoom, {}, "1:1",
              "Rozdzielczość 1:1 • Ctrl+1 • przeciągnij, aby przesuwać",
@@ -1917,6 +2011,7 @@ struct PrismWindow::Impl : QObject {
             exifPanel,
             gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(exifButton)));
     });
+    Ui::shrinks(exifButton);
     gtk_box_append(GTK_BOX(meta), exifButton);
     gtk_box_append(GTK_BOX(bar), meta);
     return handle;
@@ -2207,6 +2302,8 @@ struct PrismWindow::Impl : QObject {
     a["zoomIn"] = [this] { activeView()->scaleCentered(1.25); };
     a["fit"] = [this] { activeView()->fit(); };
     a["actual"] = [this] { activeView()->actual(); };
+    a["rotateLeft"] = [this] { turnPhoto(-1); };
+    a["rotateRight"] = [this] { turnPhoto(1); };
     a["heart"] = [this] { toggleHeart(); };
     a["star"] = [this] { toggleBookmark(); };
     a["bookmarks"] = [this] { showBookmarks(); };
@@ -2336,6 +2433,8 @@ struct PrismWindow::Impl : QObject {
         image(remove, Gx::NoModifier, [this, target] { trashPhoto(target); });
       image(GDK_KEY_KP_1, Gx::NoModifier, [this] { activeView()->actual(); });
       image(GDK_KEY_f, Gx::NoModifier, [this] { activeView()->fit(); });
+      image(GDK_KEY_r, Gx::NoModifier, [this] { turnPhoto(1); });
+      image(GDK_KEY_r, Gx::Shift, [this] { turnPhoto(-1); });
       for (guint previous : {GDK_KEY_Left, GDK_KEY_Page_Up})
         image(previous, Gx::NoModifier, [this] { navigate(-1); });
       for (guint next : {GDK_KEY_Right, GDK_KEY_Page_Down})
@@ -3445,7 +3544,7 @@ PrismWindow::~PrismWindow() {
 }
 GtkWindow *PrismWindow::window() const { return d->window; }
 void PrismWindow::exportTo(const QString &target) {
-  d->exportTo(d->activePhoto(), target);
+  d->exportTo(d->activePhoto(), target, d->activeView()->turns());
 }
 bool PrismWindow::exporting() const { return d->exportWatcher.isRunning(); }
 bool PrismWindow::writing() const {
@@ -3509,7 +3608,8 @@ bool PrismWindow::trigger(const QString &action) {
   // One gate for the toolbar, the menus and the shortcuts alike.
   static const QSet<QString> photoOnly{"copyImage", "print",   "compare",
                                        "zoomIn",    "zoomOut", "fit",
-                                       "actual",    "heart",   "smoothZoom"};
+                                       "actual",    "heart",   "smoothZoom",
+                                       "rotateLeft", "rotateRight"};
   if (d->videoShown() && photoOnly.contains(action)) {
     d->setStatus("Ta funkcja działa tylko dla zdjęć.");
     return false;

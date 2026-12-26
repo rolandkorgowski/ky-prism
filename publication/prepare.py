@@ -21,11 +21,11 @@ TEMPLATES=('CMakeLists.txt','install.sh','ky-prism','LICENSE','COPYRIGHT.md','RE
            'LICENSES/libjpeg-turbo-LICENSE.md','LICENSES/JPEG-IJG.txt',
            'LICENSES/Little-CMS-MIT.txt','LICENSES/zlib.txt')
 TEMPLATES += ('run.sh','tools/transfer.py','docs/TRANSFER-PL.md','tests/test_transfer.py')
-TESTS=('decode.cpp','exif_fixture.h','file_dialog.cpp','photo_dialog.cpp','favorites.cpp','file_ops.cpp',
+TESTS=('decode.cpp','exif_fixture.h','dng_fixture.h','file_dialog.cpp','photo_dialog.cpp','favorites.cpp','file_ops.cpp',
        'raster_source.cpp','formats.cpp','many_cores.cpp','duplicates.cpp','video.cpp','thumbnails.cpp','material.cpp','pointer.cpp','gallery.cpp',
        'pixel_simd.cpp','interaction.cpp','ui.cpp','keyboard.cpp','browser.cpp','language.cpp',
        'shader.cpp','thumbnail_shader.cpp','nvjpeg.cpp','test_language_catalog.py','shutdown.cpp')
-TESTS += ('appearance.cpp',)
+TESTS += ('appearance.cpp','photo_turn.cpp')
 TESTS += ('stall.cpp','gtk_ui.cpp','gtk_settings.cpp')
 HEADER='// SPDX-License-Identifier: MIT\n// Copyright (c) 2026 Krzysztof Kylen Lenartowicz\n'
 

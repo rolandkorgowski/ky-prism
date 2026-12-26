@@ -2,6 +2,7 @@
 #include "exif_orientation.h"
 #include "jpeg_parallel.h"
 #include "nvjpeg_backend.h"
+#include "photo_turn.h"
 #include "raster_source.h"
 #include "tiff_rows.h"
 #include <QCryptographicHash>
@@ -218,6 +219,12 @@ QSize Document::size() const {
   return original.get_image() ? QSize(original.width(), original.height())
                               : QSize();
 }
+VImage Document::photograph() const {
+  if (!original.get_image())
+    fail("Brak otwartego zdjęcia.");
+  return alpha ? original
+               : original.extract_band(0, VImage::option()->set("n", 3));
+}
 QImage Document::renderForPrint(QSize pixels, bool grayscale) {
   if (!original.get_image())
     fail("Brak otwartego zdjęcia.");
@@ -292,6 +299,21 @@ void Document::clear() {
   unread.reset();
   materializedBytes = 0;
   original = VImage();
+}
+void Document::turn(int quarters) {
+  static constexpr VipsAngle angles[] = {VIPS_ANGLE_D0, VIPS_ANGLE_D90,
+                                         VIPS_ANGLE_D180, VIPS_ANGLE_D270};
+  quarters = PhotoTurn::normal(quarters);
+  if (!quarters)
+    return;
+  if (!original.get_image())
+    fail("Brak otwartego zdjęcia.");
+  const VImage turned = original.rot(angles[quarters]);
+  // Whatever was prepared shows the photo as it was read.
+  clear();
+  identity += "/" + QString::number(quarters);
+  original = turned;
+  levels.emplace(0, original);
 }
 // The whole photograph is in memory, as the file stores it: parts of it are
 // turned upright and converted when they are needed.
@@ -670,12 +692,13 @@ Info Document::open(const QString &path, const QString &profile,
     QString ignored;
     VImage quick;
     // As libvips reduces too: means first, and the last two times with
-    // Lanczos3.
-    const double divisor = std::ldexp(1.0, level);
-    const QSize aim(std::max(1, int(std::round(header.width() / divisor))),
-                    std::max(1, int(std::round(header.height() / divisor))));
-    if (level > 1 && !raw && earlyPreview)
+    // Lanczos3. A RAW photo has no `header`: LibRaw developed it.
+    if (level > 1 && !raw && earlyPreview) {
+      const double divisor = std::ldexp(1.0, level);
+      const QSize aim(std::max(1, int(std::round(header.width() / divisor))),
+                      std::max(1, int(std::round(header.height() / divisor))));
       quick = TiffRows::reduced(path, header, aim * 2, cancel);
+    }
     if (cancel->load())
       fail("Anulowano");
     if (quick.get_image()) {

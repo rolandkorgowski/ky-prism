@@ -217,6 +217,18 @@ które po wyświetleniu 1:1 muszą zachować kontrast, bez mieszania sąsiadów.
   30 000). Grupy, liczby i bajty zgodne z osobnym liczeniem SHA-256, osobno
   zdjęcia i filmy; pliki podmienione, wydłużone i skasowane między
   wyszukiwaniem i koszem; przerwanie w połowie; żadna zawartość nie ginie.
+- `photo_turn`: obracanie i obrócone kopie. Osiem orientacji EXIF razy trzy
+  obroty porównane co do piksela z osobnym przestawieniem pikseli; JPEG (pole
+  jest, brak pola, brak EXIF, dwa bloki, największy blok, uszkodzony EXIF, XMP),
+  TIFF i BigTIFF w obu kolejnościach bajtów, wiele stron, 16 bitów, CMYK,
+  przezroczystość, WebP/AVIF, RAW. Odmowy: istniejący plik, anulowanie, zmiana
+  źródła w trakcie. Zdjęcie źródłowe zostaje bajt w bajt.
+- `formats`: także RAW (mały DNG tworzony w teście), otwierany jak w oknie i jak
+  do schowka.
+- `gtk_ui`: obracanie klawiszami, przyciskami i z menu; piksele na ekranie
+  porównane ze zdjęciem przy dopasowaniu i 1:1, zakładki, porównanie, schowek,
+  eksport, druk. Sam ten fragment: `prism-gtk-test --turning`, bez OpenGL
+  z `PRISM_GTK_GL=0`.
 - `browser`: cztery bezpośrednie sortowania, brak QMenu, bezpośrednie duplikaty.
 - `keyboard`: każdy przycisk paska i sortowania w łańcuchu Tab, kopiowanie,
   anulowanie, bezpieczne potwierdzenie przeniesienia do kosza.

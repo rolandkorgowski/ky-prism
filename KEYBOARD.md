@@ -31,8 +31,8 @@ działają jak dotąd.
 | Ctrl+Shift+B | Przeglądarka zakładek |
 | Ctrl+Shift+H | Dodaj / usuń bieżące zdjęcie z ulubionych (serce) |
 | Ctrl+Shift+F | Przeglądarka ulubionych |
-| Ctrl+C | Kopiuj wyświetlone zdjęcie do schowka: obraz (edytory, komunikatory) i plik (menedżer plików) |
-| Ctrl+E | Eksportuj kopię pliku: systemowe okno „Zapisz jako”, kopia bajt w bajt z EXIF |
+| Ctrl+C | Kopiuj wyświetlone zdjęcie do schowka: obraz (edytory, komunikatory) i plik (menedżer plików); obrócone zdjęcie tylko jako obraz |
+| Ctrl+E | Eksportuj kopię pliku: systemowe okno „Zapisz jako”, kopia bajt w bajt z EXIF; obrócone zdjęcie zapisuje obróconą kopię |
 | Ctrl+P | Drukuj zaznaczone zdjęcia (bez zaznaczenia: wyświetlone) — drukarka z systemu, karta „Zdjęcie”: rozmiar, skala, kolor, jakość, kilka na kartce |
 | Ctrl+Shift+C | Kopiuj zaznaczone pliki; bez zaznaczenia bieżące zdjęcie |
 | Ctrl+Shift+D | Wyszukiwanie duplikatów |
@@ -51,6 +51,7 @@ Gdy fokus jest **na zdjęciu**:
 | --- | --- |
 | ← / → lub PageUp / PageDown | Poprzednie / następne zdjęcie |
 | F / 1 | Dopasuj / oryginalne 1:1 |
+| R / Shift+R | Obróć w prawo / w lewo o 90° (tylko podgląd, plik bez zmian) |
 | + (również =) / − | Przybliż / oddal |
 | Shift+strzałki | Przesuń widok o 64 piksele logiczne |
 | Ctrl+Shift+strzałki | Przesuń widok o 256 pikseli logicznych |
@@ -60,6 +61,16 @@ Myszą na zdjęciu: kółko przybliża i oddala, a kółko poziome (np. kciukowe
 w Logitech MX Master, odchylane kółko lub przesunięcie dwoma palcami w bok na
 touchpadzie) przesuwa powiększone zdjęcie w lewo i w prawo, do jego krawędzi.
 Zdjęcie mieszczące się w szerokości okna zostaje na miejscu.
+
+Obrót dotyczy tylko podglądu i trwa do otwarcia innego zdjęcia. W porównaniu
+obraca się zdjęcie z fokusem. Tak samo obrócone zdjęcie trafia do schowka i na
+wydruk. Eksport (Ctrl+E) zapisuje je do nowego pliku bez utraty jakości:
+
+- JPEG i TIFF: te same dane obrazu, zmienia się tylko zapisana w pliku
+  orientacja. Nieliczne programy jej nie odczytują i pokażą kopię nieobróconą;
+  wtedy zapisz ją jako `.png` albo `.tif`.
+- PNG, WebP, HEIC i AVIF: obrócone piksele w pliku `.png` lub `.tif`.
+- RAW: wywołane zdjęcie, 16 bitów, w pliku `.tif` lub `.png`.
 
 W lewej liście strzałki wybierają pozycję, a Enter otwiera plik lub katalog
 (fokus zostaje w liście). Kliknięcie pliku myszą otwiera zdjęcie i przenosi
@@ -71,7 +82,7 @@ F6 przenosi fokus z listy do ścieżki i dalej do zdjęcia (lub widocznego EXIF)
 W polach tekstowych działają zwykłe skróty edycji, m.in. Ctrl+A/C/V/X/Z.
 Ctrl+C w polu tekstowym lub w zaznaczonym tekście kopiuje ten tekst; poza nimi
 kopiuje wyświetlone zdjęcie do schowka. Prawy przycisk myszy na zdjęciu, klawisz
-Menu lub Shift+F10 otwiera menu: kopiuj do schowka, kopiuj ścieżkę pliku,
+Menu lub Shift+F10 otwiera menu: obróć, kopiuj do schowka, kopiuj ścieżkę pliku,
 eksportuj kopię pliku, ulubione, EXIF, pełny ekran, przenieś do kosza.
 
 „Kopiuj ścieżkę pliku” jest w menu zdjęcia i w menu pliku w bibliotece (prawy

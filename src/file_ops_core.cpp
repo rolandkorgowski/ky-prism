@@ -91,23 +91,66 @@ void checkPath(const QString &path) {
   if (path.isEmpty() || path.contains(QChar::Null) || path.size() > 8192)
     fail("Nieprawidłowa ścieżka.");
 }
-// Copies the open source into `temp` (created in the target folder), checks
-// that the source did not change meanwhile, then gives the copy its
-// permission bits and the source's modification time and forces it to disk.
-// Until the caller publishes it, the copy has a hidden temporary name, so an
-// interruption at any point (cancel, crash, power cut) never leaves a
-// half-written file under the target name.
+// The source is still the file that was opened, untouched.
+void checkUnchanged(QFile &input, const struct stat &before,
+                    const QString &source) {
+  struct stat after{}, named{};
+  if (fstat(input.handle(), &after) ||
+      lstat(QFile::encodeName(source).constData(), &named) ||
+      !same(before, after) || !same(after, named))
+    fail("Źródło zmieniło się podczas kopiowania. Kopii nie zapisano.");
+}
+// Gives a complete copy its permission bits and the source's modification
+// time and forces it to disk.
+void seal(QTemporaryFile &temp, const struct stat &before, mode_t mode,
+          const std::shared_ptr<std::atomic_bool> &token) {
+  checkCancel(token);
+  if (!temp.flush())
+    fail("Nie można utrwalić kopii na dysku.");
+  // Best effort after the last write: FAT and exFAT media ignore or refuse
+  // permissions and times, which must not fail the copy.
+  (void)::fchmod(temp.handle(), mode);
+  const struct timespec times[2] = {before.st_atim, before.st_mtim};
+  (void)::futimens(temp.handle(), times);
+  if (fsync(temp.handle()))
+    fail("Nie można utrwalić kopii na dysku.");
+  checkCancel(token);
+}
+// Copies the open source into `temp` (created in the target folder), with the
+// changes when there are any, and checks that the source did not change
+// meanwhile. Until the caller publishes it, the copy has a hidden temporary
+// name, so an interruption at any point (cancel, crash, power cut) never
+// leaves a half-written file under the target name.
 void writeCopy(QFile &input, const struct stat &before, const QString &source,
                QTemporaryFile &temp, mode_t mode,
                const std::shared_ptr<std::atomic_bool> &token,
-               const Progress &progress) {
+               const Progress &progress,
+               const QList<FileSplice> &changes = {}) {
   QByteArray buffer(1024 * 1024, Qt::Uninitialized);
   qint64 done = 0;
+  qsizetype next = 0;
   QElapsedTimer clock;
   clock.start();
   while (true) {
     checkCancel(token);
-    auto n = input.read(buffer.data(), buffer.size());
+    qint64 most = buffer.size();
+    if (next < changes.size()) {
+      const auto &change = changes[next];
+      if (change.at < done || change.removed < 0 ||
+          change.removed > before.st_size - change.at)
+        fail("Nieprawidłowa zmiana kopii.");
+      if (change.at == done) {
+        if (temp.write(change.added) != change.added.size())
+          fail("Błąd zapisu kopii (sprawdź miejsce na dysku).");
+        done += change.removed;
+        if (change.removed && !input.seek(done))
+          fail("Błąd odczytu źródła.");
+        ++next;
+        continue;
+      }
+      most = std::min(most, change.at - done);
+    }
+    auto n = input.read(buffer.data(), most);
     if (n < 0)
       fail("Błąd odczytu źródła.");
     if (!n)
@@ -122,22 +165,10 @@ void writeCopy(QFile &input, const struct stat &before, const QString &source,
   }
   if (progress)
     progress(done, before.st_size);
-  struct stat after{}, named{};
-  if (fstat(input.handle(), &after) ||
-      lstat(QFile::encodeName(source).constData(), &named) ||
-      !same(before, after) || !same(after, named) || done != before.st_size)
+  checkUnchanged(input, before, source);
+  if (done != before.st_size || next != changes.size())
     fail("Źródło zmieniło się podczas kopiowania. Kopii nie zapisano.");
-  checkCancel(token);
-  if (!temp.flush())
-    fail("Nie można utrwalić kopii na dysku.");
-  // Best effort after the last write: FAT and exFAT media ignore or refuse
-  // permissions and times, which must not fail the copy.
-  (void)::fchmod(temp.handle(), mode);
-  const struct timespec times[2] = {before.st_atim, before.st_mtim};
-  (void)::futimens(temp.handle(), times);
-  if (fsync(temp.handle()))
-    fail("Nie można utrwalić kopii na dysku.");
-  checkCancel(token);
+  seal(temp, before, mode, token);
 }
 bool syncDirectory(const QString &path) {
   int directory = ::open(QFile::encodeName(path).constData(),
@@ -204,10 +235,12 @@ void replaceFile(const CopyItem &item,
   if (!syncDirectory(target.absolutePath()))
     fail("Plik zastąpiono, ale system nie potwierdził utrwalenia katalogu.");
 }
-} // namespace
-void FileOps::copy(const QString &source, const QString &destination,
-                   const std::shared_ptr<std::atomic_bool> &token,
-                   const Progress &progress) {
+// A new file in the folder of `destination`: `fill` completes and seals it
+// under a temporary name, then it gets its own, never over another file.
+void newFile(const QString &source, const QString &destination,
+             const std::shared_ptr<std::atomic_bool> &token,
+             const std::function<void(QFile &, const struct stat &,
+                                      QTemporaryFile &, mode_t)> &fill) {
   checkCancel(token);
   checkPath(source);
   checkPath(destination);
@@ -226,8 +259,7 @@ void FileOps::copy(const QString &source, const QString &destination,
   if (!temp.open())
     fail("Nie można zapisać kopii w tym katalogu.");
   // A new copy gets the source's read/write bits, limited by the umask.
-  writeCopy(input, before, source, temp, before.st_mode & 0666 & ~creationMask,
-            token, progress);
+  fill(input, before, temp, before.st_mode & 0666 & ~creationMask);
   // Publish without overwriting: renameat2 works on Linux filesystems including
   // removable media.
   auto temporaryName = QFile::encodeName(temp.fileName()),
@@ -260,6 +292,43 @@ void FileOps::copy(const QString &source, const QString &destination,
   }
   if (!syncDirectory(target.absolutePath()))
     fail("Kopia powstała, ale system nie potwierdził utrwalenia katalogu.");
+}
+} // namespace
+void FileOps::copy(const QString &source, const QString &destination,
+                   const std::shared_ptr<std::atomic_bool> &token,
+                   const Progress &progress) {
+  newFile(source, destination, token,
+          [&](QFile &input, const struct stat &before, QTemporaryFile &temp,
+              mode_t mode) {
+            writeCopy(input, before, source, temp, mode, token, progress);
+          });
+}
+void FileOps::copyChanged(const QString &source, const QString &destination,
+                          const std::function<QList<FileSplice>(QFile &)> &plan,
+                          const std::function<void(const QString &)> &check,
+                          const std::shared_ptr<std::atomic_bool> &token,
+                          const Progress &progress) {
+  newFile(source, destination, token,
+          [&](QFile &input, const struct stat &before, QTemporaryFile &temp,
+              mode_t mode) {
+            const auto changes = plan(input);
+            if (!input.seek(0))
+              fail("Błąd odczytu źródła.");
+            writeCopy(input, before, source, temp, mode, token, progress,
+                      changes);
+            check(temp.fileName());
+          });
+}
+void FileOps::create(const QString &source, const QString &destination,
+                     const std::function<void(const QString &)> &write,
+                     const std::shared_ptr<std::atomic_bool> &token) {
+  newFile(source, destination, token,
+          [&](QFile &input, const struct stat &before, QTemporaryFile &temp,
+              mode_t mode) {
+            write(temp.fileName());
+            checkUnchanged(input, before, source);
+            seal(temp, before, mode, token);
+          });
 }
 QList<CopyItem> FileOps::examineCopy(const QStringList &sources,
                                      const QString &directory,

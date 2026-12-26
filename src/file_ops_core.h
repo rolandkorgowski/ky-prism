@@ -1,6 +1,7 @@
 #pragma once
 // Toolkit-independent copy / duplicate / trash operations (QtCore only).
 #include "favorites.h"
+#include <QFile>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -107,11 +108,30 @@ struct TrashReport {
   QString error, failedFile;      // failedFile: name of the file that stopped it
   bool cancelled = false;
 };
+// A change made while a file is copied: `removed` bytes of the source at `at`
+// give way to `added`.
+struct FileSplice {
+  qint64 at = 0, removed = 0;
+  QByteArray added;
+};
 class FileOps {
 public:
   static void copy(const QString &source, const QString &destination,
                    const std::shared_ptr<std::atomic_bool> &,
                    const Progress & = {});
+  // Like copy(), with changes. `plan` looks at the opened source and names
+  // them, by place and apart; every other byte is copied as it is. `check`
+  // sees the complete copy under its temporary name and throws to refuse it.
+  static void copyChanged(const QString &source, const QString &destination,
+                          const std::function<QList<FileSplice>(QFile &)> &plan,
+                          const std::function<void(const QString &)> &check,
+                          const std::shared_ptr<std::atomic_bool> &,
+                          const Progress & = {});
+  // A new file made from `source` by `write`, which gets the temporary name to
+  // write to, published as a copy is: complete, on disk, never over a file.
+  static void create(const QString &source, const QString &destination,
+                     const std::function<void(const QString &)> &write,
+                     const std::shared_ptr<std::atomic_bool> &);
   static void copyBatch(const QStringList &, const QString &directory,
                         const std::shared_ptr<std::atomic_bool> &,
                         const Progress & = {});

@@ -16,8 +16,9 @@ int JpegFile::threads(int most) {
 }
 QByteArray JpegFile::beginning(const QString &path) {
   QFile file(path);
-  if (!file.open(QIODevice::ReadOnly))
-    return {};
+  return file.open(QIODevice::ReadOnly) ? beginning(file) : QByteArray();
+}
+QByteArray JpegFile::beginning(QFile &file) {
   auto bytes = file.read(1024 * 1024);
   // Profiles and notes of an editor may take megabytes.
   if (!file.atEnd() &&

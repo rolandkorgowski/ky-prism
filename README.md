@@ -257,17 +257,25 @@ To see what is missing without installing anything:
   history.
 - Library with list and thumbnail views, natural sorting, tabs and
   side-by-side comparison of two photos.
+- Turn the photo by 90° to the right or left (`R` / `Shift+R`, two toolbar
+  buttons or the right-click menu). Only the view turns, until another photo
+  is opened; the file never changes. The clipboard and the printer get the
+  photo as it is shown.
 - Copy the displayed photo to the clipboard (`Ctrl+C`): paste it as an image
   into editors and messengers, or as a file into a file manager.
 - Export a byte-identical copy of the file, EXIF included, to a place and
-  name you choose (`Ctrl+E`). Existing files are never overwritten.
+  name you choose (`Ctrl+E`). Existing files are never overwritten. A photo
+  shown turned is saved turned, without any loss of quality: JPEG and TIFF
+  keep their picture data and only get another orientation field (a few
+  programs ignore it), PNG, WebP, HEIC and AVIF are saved as turned PNG or
+  TIFF, and camera RAW as a developed 16-bit TIFF or PNG.
 - Printing (`Ctrl+P`) through the system print dialog, with printers detected
   from the system (CUPS) and their driver options. An extra **Zdjęcie** (Photo)
   tab sets photos per sheet (1–9, contact sheets), print size (fit, fill, actual
   size from the file's DPI, 9×13 to 20×30 cm, A5, A4 or custom), scale, margins,
   colour or greyscale, image quality (150/300/600 dpi), file names under photos,
   and shows a live preview of the sheet. Settings are remembered.
-- Right-click menu on the photo: copy, copy the file's path, export, print,
+- Right-click menu on the photo: turn, copy, copy the file's path, export, print,
   favourites, EXIF, full screen.
 - Copy file path: from the photo's menu or from the right-click menu of the
   library (list and thumbnails). The clipboard gets the plain absolute path

@@ -394,6 +394,16 @@ void draw(cairo_t *cr, const QString &name, double x, double y, double size,
     p.line(6, 9, 13, 9);
     if (name == "zoomIn")
       p.line(9.5, 5.5, 9.5, 12.5);
+  } else if (name == "rotateLeft" || name == "rotateRight") {
+    // The photo, and an arrow over it towards the side it turns to.
+    const bool left = name == "rotateLeft";
+    p.setBrush(paper);
+    p.roundedRect(left ? 9 : 3, 10, 12, 11, 1.8);
+    p.noBrush();
+    p.setPen(accent, 1.9);
+    p.arc(left ? 4 : 6, 3.5, 14, 14, left ? 90 : 0, 90);
+    const double tip = left ? 4 : 20;
+    p.polyline({tip - 3, 7.8, tip, 11, tip + 3, 7.8});
   } else if (name == "fit" || name == "fullscreen") {
     p.polyline({3, 9, 3, 3, 9, 3});
     p.polyline({15, 3, 21, 3, 21, 9});

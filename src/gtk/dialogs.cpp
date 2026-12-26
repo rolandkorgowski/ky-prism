@@ -761,7 +761,8 @@ AboutDialog::AboutDialog(GtkWindow *parent) : d(new Impl) {
       {"Ctrl+Shift+C", "Kopiuj zaznaczone pliki / bieżące zdjęcie…"},
       {"Ctrl+Shift+D", "Szukaj duplikatów plików…"},
       {"Prawy przycisk na zdjęciu / Menu / Shift+F10",
-       "Menu: kopiuj zdjęcie lub ścieżkę, eksportuj, ulubione, EXIF, kosz"},
+       "Menu: kopiuj zdjęcie lub ścieżkę, eksportuj, obróć, ulubione, EXIF, "
+       "kosz"},
       {"Prawy przycisk na pliku w bibliotece",
        "Menu: kopiuj ścieżki, przenieś zaznaczone pliki do kosza"},
       {"Delete (lista lub miniatury)",
@@ -785,6 +786,9 @@ AboutDialog::AboutDialog(GtkWindow *parent) : d(new Impl) {
        "Przewiń o 30 s do tyłu / do przodu"},
       {"M (film)", "Wycisz / włącz dźwięk"},
       {"F / 1 / + / −", "Dopasuj / 1:1 / zoom (fokus na zdjęciu)"},
+      {"R / Shift+R",
+       "Obróć zdjęcie o 90° w prawo / w lewo; plik bez zmian (fokus na "
+       "zdjęciu)"},
       {"Kółko myszy na zdjęciu", "Przybliż / oddal"},
       {"Kółko poziome na zdjęciu (np. kciukowe)",
        "Przesuń powiększone zdjęcie w lewo / w prawo"},

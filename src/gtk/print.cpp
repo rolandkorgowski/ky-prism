@@ -124,6 +124,7 @@ void paintPhoto(cairo_t *cr, const PrintPlacement &p, const QImage &image) {
 // surface, one thread). Returns an error text, empty on success.
 QString renderPages(cairo_surface_t *surface, const QList<int> &pageList, QSizeF paper,
                     QRectF printable, const PrintOptions &o, const QStringList &photos,
+                    const QHash<QString, int> &turns,
                     const std::shared_ptr<std::atomic_bool> &token) {
   cairo_t *cr = cairo_create(surface);
   const bool ps = cairo_surface_get_type(surface) == CAIRO_SURFACE_TYPE_PS;
@@ -153,6 +154,7 @@ QString renderPages(cairo_surface_t *surface, const QList<int> &pageList, QSizeF
       try {
         Document doc;
         doc.open(photos[index], {}, token, {}, 256);
+        doc.turn(turns.value(photos[index]));
         placement = PrintLayout::place(cells[slot], doc.size(), doc.fileDpi(), o, captionPoints);
         if (decoded.contains(index) && decoded[index].second == placement.image.size())
           pixels = decoded[index].first;
@@ -212,6 +214,7 @@ struct PhotoPrint::Impl : QObject {
   PhotoPrint *q = nullptr;
   GtkWindow *parent = nullptr;
   QStringList photos;
+  QHash<QString, int> turns;
   GtkPrintSettings *settings = nullptr;
   GtkPageSetup *pageSetup = nullptr;
   PrintOptions options;
@@ -411,7 +414,7 @@ struct PhotoPrint::Impl : QObject {
     // Previews for the first sheet, decoded off the main thread.
     QStringList first = photos.mid(0, 9);
     auto token = cancelled;
-    auto future = QtConcurrent::run(&pool, [first, token] {
+    auto future = QtConcurrent::run(&pool, [first, token, turned = turns] {
       QList<Thumb> result;
       for (const auto &path : first) {
         if (token->load())
@@ -421,6 +424,7 @@ struct PhotoPrint::Impl : QObject {
         try {
           Document doc;
           doc.open(path, {}, token, {}, 256);
+          doc.turn(turned.value(path));
           t.size = doc.size();
           t.dpi = doc.fileDpi();
           t.image = doc.renderForPrint(QSize(512, 512), false);
@@ -543,8 +547,9 @@ struct PhotoPrint::Impl : QObject {
     const auto o = options;
     const auto list2 = photos;
     auto token = cancelled;
-    auto future = QtConcurrent::run(&pool, [surface, list, paperSize, area, o, list2, token] {
-      return renderPages(surface, list, paperSize, area, o, list2, token);
+    auto future = QtConcurrent::run(&pool, [surface, list, paperSize, area, o, list2, token,
+                                            turned = turns] {
+      return renderPages(surface, list, paperSize, area, o, list2, turned, token);
     });
     auto *watcher = new QFutureWatcher<QString>(this);
     QObject::connect(watcher, &QFutureWatcher<QString>::finished, this,
@@ -633,10 +638,13 @@ struct PhotoPrint::Impl : QObject {
   int sent = 0;
 };
 
-PhotoPrint::PhotoPrint(GtkWindow *parent, const QStringList &photos) : d(new Impl) {
+PhotoPrint::PhotoPrint(GtkWindow *parent, const QStringList &photos,
+                       const QHash<QString, int> &turns)
+    : d(new Impl) {
   d->q = this;
   d->parent = parent;
   d->photos = photos;
+  d->turns = turns;
   d->pool.setMaxThreadCount(1);
   d->loadSettings();
 }

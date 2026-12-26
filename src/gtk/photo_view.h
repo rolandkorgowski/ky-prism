@@ -27,7 +27,9 @@ public:
   std::function<void(double)> zoomChanged;
   std::function<void()> focused;
 
-  void open(const QString &path, const QString &displayProfile = {});
+  // `quarters`: turns clockwise the photo is shown with from the start.
+  void open(const QString &path, const QString &displayProfile = {},
+            int quarters = 0);
   void fit();
   // Interpolated magnification (off: sharp pixels from 1:1 upwards).
   void setSmoothZoom(bool enabled);
@@ -36,6 +38,11 @@ public:
   void scale(double factor, QPointF anchor);
   void scaleCentered(double factor);
   void pan(QPointF delta);
+  // Turns the shown photo by quarter turns clockwise (negative: the other
+  // way), at once and without decoding it again. The file is not touched; the
+  // next photo starts upright.
+  void turn(int quarters);
+  int turns() const; // 0–3
   // Horizontal wheel (e.g. a thumb wheel) or a sideways touchpad swipe:
   // moves a photo wider than the view by `pixels` (positive: towards its
   // right edge) and stops at its edges. A photo that fits the width stays
@@ -49,7 +56,7 @@ public:
   bool hardwareReady() const;
   bool loading() const;
   bool loadingAnimating() const;
-  QSize imageSize() const;
+  QSize imageSize() const; // as shown: turned
   QRectF displayedImageRect() const;
   QSize logicalSize() const;
   double devicePixelRatio() const;

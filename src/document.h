@@ -50,12 +50,17 @@ public:
             const std::function<void(const Info &)> &earlyPreview = {},
             int previewEdge = 2048, QSize viewportPixels = {});
   Tile tile(int level, int x, int y);
+  // Turns the opened photograph by quarter turns clockwise: size, encodePng
+  // and renderForPrint then give the turned one.
+  void turn(int quarters);
   // The opened photograph (orientation applied, in the profile given to
   // open) as an 8-bit PNG, downscaled to at most `maxPixels` when larger.
   QByteArray encodePng(qint64 maxPixels, QSize *encoded = nullptr);
   // Printing: the opened photograph as 8-bit RGB (or grey) on white, scaled
   // down to `pixels` when smaller than the original (never up).
   QImage renderForPrint(QSize pixels, bool grayscale);
+  // Its pixels in 16 bit, without the opacity added for the canvas.
+  vips::VImage photograph() const;
   double fileDpi() const { return dpi; }
   QSize size() const;
   void clear();

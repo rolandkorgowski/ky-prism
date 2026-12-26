@@ -1,7 +1,9 @@
-// WebP, AVIF and HEIC through the engine: the photo opens, turns upright
-// exactly once, keeps transparency and high bit depth, and gives a thumbnail.
+// WebP, AVIF, HEIC and camera RAW through the engine: the photo opens, turns
+// upright exactly once, keeps transparency and high bit depth, and gives a
+// thumbnail.
 // Fixtures are written at run time; a format whose encoder this libvips or
 // libheif lacks is reported as skipped.
+#include "dng_fixture.h"
 #include "document.h"
 #include "exif_orientation.h"
 #include "raster_source.h"
@@ -347,6 +349,46 @@ void reduced(const QString &dir) {
   }
 }
 
+// A camera's RAW photo opens like any other: for the screen and for the
+// clipboard, small and so wide that its preview is reduced.
+void raw(const QString &dir) {
+  for (const QSize size : {QSize(96, 64), QSize(4200, 260)})
+    for (const bool early : {true, false}) {
+      const auto name = QString("RAW %1×%2%3: ")
+                            .arg(size.width())
+                            .arg(size.height())
+                            .arg(early ? " for the screen" : "");
+      const QString path = dir + QString("/aparat-%1.dng").arg(size.width());
+      QFile file(path);
+      const auto bytes = smallDng(size.width(), size.height());
+      check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
+            name + "fixture");
+      file.close();
+      try {
+        Document document;
+        const auto cancel = std::make_shared<std::atomic_bool>(false);
+        const Info info = document.open(
+            path, {}, cancel,
+            early ? std::function<void(const Info &)>([](const Info &) {})
+                  : std::function<void(const Info &)>(),
+            1024, {800, 600});
+        check(info.size.height() > info.size.width() &&
+                  std::abs(info.size.height() - size.width()) <= 8 &&
+                  std::abs(info.size.width() - size.height()) <= 8,
+              name + "upright size");
+        check(!info.preview.isNull() && info.text.contains("Prism"),
+              name + "preview and the camera's name");
+        const QImage tile = document.tile(0, 0, 0).image;
+        check(!tile.isNull() &&
+                  tile.pixelColor(20, tile.height() - 20).lightness() >
+                      tile.pixelColor(20, 20).lightness(),
+              name + "brighter downwards");
+      } catch (const std::exception &e) {
+        check(false, name + e.what());
+      }
+    }
+}
+
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (VIPS_INIT(argv[0]))
@@ -384,6 +426,7 @@ int main(int argc, char **argv) {
 
   untagged(dir);
   reduced(dir);
+  raw(dir);
 
   // Orientation 6 as libvips metadata and as a raw EXIF block, so the files
   // carry it also where libvips has no libexif.

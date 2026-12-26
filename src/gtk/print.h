@@ -1,6 +1,7 @@
 #pragma once
 #include "gtkbase.h"
 #include "print_layout.h"
+#include <QHash>
 #include <QStringList>
 #include <functional>
 #include <memory>
@@ -14,7 +15,9 @@ class PhotoPrint {
   std::unique_ptr<Impl> d;
 
 public:
-  PhotoPrint(GtkWindow *parent, const QStringList &photos);
+  // `turns`: quarter turns clockwise of the photos that are shown turned.
+  PhotoPrint(GtkWindow *parent, const QStringList &photos,
+             const QHash<QString, int> &turns = {});
   ~PhotoPrint();
   PhotoPrint(const PhotoPrint &) = delete;
   void run();
