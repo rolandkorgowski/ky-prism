@@ -19,6 +19,7 @@ działają jak dotąd.
 | Ctrl+Tab / Ctrl+Shift+Tab | Następna / poprzednia karta |
 | Ctrl+Shift+W | Zamknij bieżącą kartę |
 | Ctrl+U | Otwórz pendrive |
+| Ctrl+Alt+U | Połącz z serwerem SSH (SFTP): zdjęcia i filmy z serwera, tylko do odczytu |
 | Ctrl+Shift+P | Porównaj dwa zdjęcia / zakończ porównanie |
 | Ctrl+O | Wybierz zdjęcie do otwarcia |
 | Ctrl+B | Pokaż / ukryj listę plików |
@@ -205,6 +206,9 @@ Po przyciskach chodzi się Tabem.
 
 0.16: „Kopiuj ścieżkę pliku” w menu zdjęcia (także klawisz Menu / Shift+F10)
 i w menu pliku w bibliotece: do schowka trafia sam tekst pełnej ścieżki.
+
+Serwer SSH: `Ctrl+Alt+U` otwiera okno łączenia, Enter łączy, Esc przerywa
+łączenie i zamyka okno. Gdy lista plików długo się wczytuje, Esc ją przerywa.
 
 0.17: biblioteka i strzałki ← / → obejmują też WebP, HEIC/HEIF i AVIF;
 pionowe JPEG z iPhone'a otwierają się bez czarnego ekranu.

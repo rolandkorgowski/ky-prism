@@ -17,6 +17,7 @@
 #include "print.h"
 #include "pixel_simd.h"
 #include "prefetch.h"
+#include "server.h"
 #include "settings.h"
 #include "system_memory.h"
 #include "theme.h"
@@ -206,6 +207,9 @@ struct PrismWindow::Impl : QObject {
             *menuTrash = nullptr, *libraryMenu = nullptr,
             *libraryMenuPath = nullptr;
   std::unique_ptr<UsbAccess> usb;
+  std::unique_ptr<ServerAccess> servers; // folders on SSH servers
+  GtkWidget *serverButton = nullptr;
+  QString serverSsh; // tests
   QMap<QString, Gx::Callback> actionMap;
 
   bool leftLoading = false, rightLoading = false, switchingTab = false,
@@ -399,8 +403,14 @@ struct PrismWindow::Impl : QObject {
   void browse(const QString &dir, bool remember = true) {
     if (isShuttingDown)
       return;
-    if (!validLocalPath(dir) || PathProbe::isDir(dir) == PathProbe::Answer::No)
+    if (!validLocalPath(dir))
       return;
+    if (PathProbe::isDir(dir) == PathProbe::Answer::No) {
+      // A bookmark or a tab from a server that is not connected now.
+      if (SftpPlaces::contains(dir))
+        serverAccess()->openPath(QDir::cleanPath(dir));
+      return;
+    }
     const QString absolute = QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
     if (remember)
       history.visit(absolute);
@@ -436,6 +446,10 @@ struct PrismWindow::Impl : QObject {
       return;
     if (PathProbe::isDir(target) == PathProbe::Answer::No) {
       history.move(-direction);
+      if (SftpPlaces::contains(target)) {
+        browse(target);
+        return;
+      }
       setStatus("Katalog z historii już nie istnieje: " + target);
       return;
     }
@@ -1632,6 +1646,49 @@ struct PrismWindow::Impl : QObject {
     }
     usb->open();
   }
+  ServerAccess *serverAccess() {
+    if (servers)
+      return servers.get();
+    SftpLink::Setup setup;
+    // ssh starts the program itself to ask for a password (main.cpp).
+    setup.askPass = QCoreApplication::applicationFilePath();
+    setup.ssh = serverSsh;
+    servers = std::make_unique<ServerAccess>(window, setup);
+    servers->opened = [this](const QString &directory) {
+      browse(directory);
+      focusDirectory();
+      gtk_window_present(window);
+    };
+    servers->status = [this](const QString &text) { setStatus(text); };
+    const auto shows = [this](const QString &connection) {
+      return SftpPlaces::connectionOf(libraryPane->directory()) == connection;
+    };
+    servers->restored = [this, shows](const QString &connection) {
+      if (isShuttingDown || !shows(connection))
+        return;
+      libraryPane->refresh();
+      thumbnails->startOver();
+    };
+    servers->left = [this, shows](const QString &connection) {
+      if (!isShuttingDown && shows(connection))
+        browse(QDir::homePath());
+    };
+    return servers.get();
+  }
+  void showServers() {
+    if (isShuttingDown)
+      return;
+    serverAccess()->present();
+    gtk_widget_set_visible(serverButton, SftpTools::find().ready());
+  }
+  // Servers are for reading: said before anything is asked or tried.
+  bool onServer(const QString &folder) {
+    if (!SftpPlaces::contains(folder))
+      return false;
+    setStatus("Folder na serwerze jest tylko do odczytu. Możesz z niego "
+              "kopiować na swój dysk.");
+    return true;
+  }
   void choosePhoto() {
     Dialogs::choosePhoto(window, "Załaduj zdjęcie", history.current(),
                          [this, live = alive](QString name) {
@@ -2081,7 +2138,18 @@ struct PrismWindow::Impl : QObject {
     sidebar = Gx::vbox(8);
     Gx::addClass(sidebar, "prism-sidebar");
     gtk_widget_set_size_request(sidebar, 236, -1);
-    gtk_box_append(GTK_BOX(sidebar), Ui::label("BIBLIOTEKA", "prism-section"));
+    auto *heading = Gx::hbox(6);
+    auto *caption = Ui::label("BIBLIOTEKA", "prism-section");
+    gtk_widget_set_hexpand(caption, TRUE);
+    gtk_box_append(GTK_BOX(heading), caption);
+    serverButton = tool(heading, "server", "Serwer SSH",
+                        "Zdjęcia i filmy z serwera SSH (SFTP) • Ctrl+Alt+U",
+                        "servers");
+    Gx::addClass(serverButton, "flat");
+    Gx::addClass(serverButton, "small");
+    // Without sshfs only the shortcut is left; it says what to install.
+    gtk_widget_set_visible(serverButton, SftpTools::find().ready());
+    gtk_box_append(GTK_BOX(sidebar), heading);
 
     auto *navigation = Gx::hbox(6);
     auto *arrows = group();
@@ -2157,6 +2225,9 @@ struct PrismWindow::Impl : QObject {
     // the keyboard in the list.
     libraryPane->fileClicked = [this](const QString &name) { open(name, true); };
     libraryPane->deleteRequested = [this] { trashSelection(); };
+    libraryPane->cancelled = [this] {
+      setStatus("Przerwano wczytywanie listy plików.");
+    };
     libraryPane->menuRequested = [this](double x, double y) {
       showLibraryMenu(x, y);
     };
@@ -2330,6 +2401,7 @@ struct PrismWindow::Impl : QObject {
     a["trashPhoto"] = [this] { trashPhoto(); };
     a["trashSelection"] = [this] { trashSelection(); };
     a["usb"] = [this] { openUsb(); };
+    a["servers"] = [this] { showServers(); };
     a["compare"] = [this] { toggleCompare(); };
     a["zoomOut"] = [this] { activeView()->scaleCentered(0.8); };
     a["zoomIn"] = [this] { activeView()->scaleCentered(1.25); };
@@ -2356,6 +2428,8 @@ struct PrismWindow::Impl : QObject {
     a["escape"] = [this] {
       if (gtk_window_is_fullscreen(window))
         fullscreen();
+      else if (libraryPane->waiting())
+        libraryPane->cancelListing();
       else {
         gtk_widget_set_visible(exifPanel, FALSE);
         setChecked(exifButton, false);
@@ -2452,6 +2526,7 @@ struct PrismWindow::Impl : QObject {
     key(GDK_KEY_ISO_Left_Tab, Gx::CtrlShift, "previousTab");
     key(GDK_KEY_w, Gx::CtrlShift, "closeTab");
     key(GDK_KEY_u, Gx::Ctrl, "usb");
+    key(GDK_KEY_u, Gx::CtrlAlt, "servers");
     key(GDK_KEY_p, Gx::CtrlShift, "compare");
     // Plain keys act only while a photograph has keyboard focus, so typing in
     // the path or a filter is never intercepted.
@@ -2878,7 +2953,7 @@ struct PrismWindow::Impl : QObject {
       setStatus("Poczekaj: przenoszenie do kosza jeszcze trwa.");
       return;
     }
-    if (!validLocalPath(folder) ||
+    if (!validLocalPath(folder) || onServer(folder) ||
         PathProbe::isDir(folder) == PathProbe::Answer::No)
       return;
     dropCancel->store(true);
@@ -3169,6 +3244,8 @@ struct PrismWindow::Impl : QObject {
       return;
     }
     const QString folder = QFileInfo(files.first()).absolutePath();
+    if (onServer(folder))
+      return;
     for (const auto &file : files)
       if (!validLocalPath(file) || QFileInfo(file).absolutePath() != folder) {
         setStatus("Zaznacz pliki z jednego folderu.");
@@ -3466,6 +3543,9 @@ struct PrismWindow::Impl : QObject {
     if (isShuttingDown)
       return;
     isShuttingDown = true;
+    // First: this ends every wait for a server, in all the workers below.
+    if (servers)
+      servers->shutdown();
     // Cancel every producer BEFORE any destructor waits for a worker. No
     // completion callback may restart scans/prefetch while another pool drains.
     scan.stop();
@@ -3543,6 +3623,7 @@ PrismWindow::~PrismWindow() {
   d->printJob.reset();
   d->retiredPrints.clear();
   d->usb.reset();
+  d->servers.reset();
   d->prefetchDelay.stop();
   delete d->prefetch;
   d->prefetch = nullptr;
@@ -3707,6 +3788,10 @@ bool PrismWindow::copyingToFolder() const {
 }
 bool PrismWindow::movingToTrash() const {
   return d->trashCheck.isRunning() || d->trashJob.isRunning();
+}
+ServerAccess *PrismWindow::servers(const QString &ssh) {
+  d->serverSsh = ssh;
+  return d->serverAccess();
 }
 void PrismWindow::showLibraryMenu(double x, double y) {
   d->showLibraryMenu(x, y);

@@ -4,6 +4,7 @@
 #include "language.h"
 #include "media_types.h"
 #include "path_probe.h"
+#include "sftp_place.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
@@ -118,19 +119,20 @@ struct LibraryPane::Impl : QObject {
   ThumbnailCache *cache;
   bool photosOnly, stopped = false, dragged = false;
   GtkWidget *dropRow = nullptr; // folder highlighted as the drop target
-  GtkWidget *stack = nullptr, *listScroll = nullptr, *gridScroll = nullptr,
-            *columnView = nullptr, *gridView = nullptr;
+  GtkWidget *root = nullptr, *stack = nullptr, *listScroll = nullptr,
+            *gridScroll = nullptr, *columnView = nullptr, *gridView = nullptr;
+  GtkWidget *waitCard = nullptr, *waitText = nullptr, *waitButton = nullptr;
   GtkColumnViewColumn *nameColumn = nullptr, *sizeColumn = nullptr;
   GListStore *store = nullptr;
   GtkMultiSelection *selection = nullptr;
   Mode mode = List;
   QString directory;
-  int sortColumn = 0;
-  bool descending = false;
+  int sortColumn = 0, listedColumn = 0; // listed: as the worker sorted it
+  bool descending = false, listedDescending = false;
   Listing entries;
   FolderJob<Listing> listing;
   QFileSystemWatcher changes;
-  QTimer rescanDelay, rebindDelay, columnsDelay;
+  QTimer rescanDelay, rebindDelay, columnsDelay, waitDelay;
   QString pendingSelect;
   std::unordered_set<Cell *> bound;
   // KiB. A texture keeps the pixels of its thumbnail (up to 1 MiB) even after
@@ -141,22 +143,39 @@ struct LibraryPane::Impl : QObject {
   Impl(LibraryPane *owner, ThumbnailCache *thumbs, bool photos)
       : q(owner), cache(thumbs), photosOnly(photos) {}
 
-  bool less(const Entry &a, const Entry &b) const {
-    if (sortColumn == 1 && a.size != b.size)
+  static bool less(const Entry &a, const Entry &b, int column) {
+    if (column == 1 && a.size != b.size)
       return a.size < b.size;
-    if (sortColumn == 2 && a.born != b.born)
+    if (column == 2 && a.born != b.born)
       return a.born < b.born;
-    if (sortColumn == 3 && a.modified != b.modified)
+    if (column == 3 && a.modified != b.modified)
       return a.modified < b.modified;
     return a.key.compare(b.key) < 0;
   }
-  void sortEntries() {
-    std::stable_sort(entries.begin(), entries.end(),
-                     [this](const auto &a, const auto &b) {
+  static void sort(Listing &list, int column, bool descending) {
+    std::stable_sort(list.begin(), list.end(),
+                     [=](const auto &a, const auto &b) {
                        if (a->dir != b->dir)
                          return a->dir; // directories always lead
-                       return descending ? less(*b, *a) : less(*a, *b);
+                       return descending ? less(*b, *a, column)
+                                         : less(*a, *b, column);
                      });
+  }
+  // The card over an empty list that takes long to come.
+  void wait(const char *text, const char *button) {
+    Ui::text(waitText, text);
+    Ui::text(Ui::buttonLabel(waitButton), button);
+    gtk_widget_set_visible(waitCard, TRUE);
+  }
+  void waited() {
+    if (stopped || !listing.asking())
+      return;
+    if (!gtk_widget_get_visible(waitCard)) {
+      wait("Wczytuję listę plików…", "Przerwij");
+      waitDelay.start(8000);
+    } else
+      wait("Dysk lub serwer odpowiada powoli. Możesz poczekać albo przerwać.",
+           "Przerwij");
   }
   QStringList selectedPaths() const {
     QStringList result;
@@ -192,8 +211,15 @@ struct LibraryPane::Impl : QObject {
   void scan() {
     if (stopped || directory.isEmpty())
       return;
-    listing.ask(directory, [photos = photosOnly](const QString &dir,
-                                                 const std::atomic_bool &cancelled) {
+    listedColumn = sortColumn;
+    listedDescending = descending;
+    if (entries.empty()) {
+      gtk_widget_set_visible(waitCard, FALSE);
+      waitDelay.start(800);
+    }
+    listing.ask(directory, [photos = photosOnly, column = sortColumn,
+                            down = descending](const QString &dir,
+                                               const std::atomic_bool &cancelled) {
       Listing result;
       QCollator collator;
       collator.setNumericMode(true);
@@ -215,6 +241,9 @@ struct LibraryPane::Impl : QObject {
             collator.sortKey(naturalText(info.fileName(), pad))));
         ++count;
       }
+      // Here, not in the window: a long list takes a while.
+      if (!cancelled.load())
+        sort(result, column, down);
       return result;
     });
   }
@@ -236,13 +265,16 @@ struct LibraryPane::Impl : QObject {
   void listed(const QString &folder, Listing result) {
     if (stopped || folder != directory)
       return;
-    if (changes.directories().isEmpty() &&
+    waitDelay.stop();
+    gtk_widget_set_visible(waitCard, FALSE);
+    if (changes.directories().isEmpty() && !SftpPlaces::contains(directory) &&
         PathProbe::isDir(directory) == PathProbe::Answer::Yes)
       changes.addPath(directory);
     if (!sameListing(entries, result)) {
       const auto keep = selectedPaths();
       entries = std::move(result);
-      sortEntries();
+      if (listedColumn != sortColumn || listedDescending != descending)
+        sort(entries, sortColumn, descending);
       publish(keep);
     }
     if (!pendingSelect.isEmpty()) {
@@ -894,6 +926,29 @@ struct LibraryPane::Impl : QObject {
     gtk_stack_add_named(GTK_STACK(stack), gridScroll, "grid");
     gtk_widget_set_vexpand(stack, TRUE);
     gtk_widget_set_hexpand(stack, TRUE);
+    root = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(root), stack);
+    waitCard = Gx::vbox(10);
+    Gx::addClass(waitCard, "prism-wait");
+    gtk_widget_set_halign(waitCard, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(waitCard, GTK_ALIGN_CENTER);
+    Gx::margins(waitCard, 12, 12, 12, 12);
+    waitText = Ui::label({});
+    gtk_label_set_wrap(GTK_LABEL(waitText), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(waitText), 0.5f);
+    gtk_label_set_justify(GTK_LABEL(waitText), GTK_JUSTIFY_CENTER);
+    gtk_label_set_max_width_chars(GTK_LABEL(waitText), 26);
+    gtk_box_append(GTK_BOX(waitCard), waitText);
+    waitButton = Ui::button({}, "Przerwij", {}, [this] {
+      if (listing.asking())
+        q->cancelListing();
+      else
+        scan();
+    });
+    gtk_widget_set_halign(waitButton, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(waitCard), waitButton);
+    gtk_widget_set_visible(waitCard, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(root), waitCard);
     // Both views report their width on every allocation, so the cap is
     // ready before the grid is first shown.
     for (auto *scroll : {listScroll, gridScroll})
@@ -923,6 +978,9 @@ LibraryPane::LibraryPane(ThumbnailCache *thumbnails, bool photosOnly)
   d->columnsDelay.setInterval(0);
   QObject::connect(&d->columnsDelay, &QTimer::timeout, impl,
                    [impl] { impl->fitColumns(); });
+  d->waitDelay.setSingleShot(true);
+  QObject::connect(&d->waitDelay, &QTimer::timeout, impl,
+                   [impl] { impl->waited(); });
   d->rebindDelay.setSingleShot(true);
   d->rebindDelay.setInterval(16);
   QObject::connect(&d->rebindDelay, &QTimer::timeout, impl,
@@ -967,11 +1025,25 @@ void LibraryPane::stop() {
   d->rescanDelay.stop();
   d->rebindDelay.stop();
   d->columnsDelay.stop();
+  d->waitDelay.stop();
   d->changes.disconnect(d.get());
   if (d->cache)
     QObject::disconnect(d->cache, nullptr, d.get(), nullptr);
 }
-GtkWidget *LibraryPane::widget() const { return d->stack; }
+GtkWidget *LibraryPane::widget() const { return d->root; }
+bool LibraryPane::waiting() const {
+  return d->listing.asking() && gtk_widget_get_visible(d->waitCard);
+}
+void LibraryPane::cancelListing() {
+  if (d->stopped || !d->listing.asking())
+    return;
+  d->listing.cancel();
+  d->waitDelay.stop();
+  d->pendingSelect.clear();
+  d->wait("Przerwano wczytywanie listy plików.", "Spróbuj ponownie");
+  if (cancelled)
+    cancelled();
+}
 GtkWidget *LibraryPane::focusWidget() const {
   return d->mode == List ? d->columnView : d->gridView;
 }
@@ -993,8 +1065,10 @@ void LibraryPane::setDirectory(const QString &absolutePath) {
   d->pendingSelect.clear();
   d->entries.clear();
   d->publish({});
-  // A disk that does not answer now is watched once its listing arrives.
-  if (PathProbe::isDir(absolutePath) == PathProbe::Answer::Yes)
+  // A disk that does not answer now is watched once its listing arrives. A
+  // server reports no changes, and asking to watch it could hold the window.
+  if (!SftpPlaces::contains(absolutePath) &&
+      PathProbe::isDir(absolutePath) == PathProbe::Answer::Yes)
     d->changes.addPath(absolutePath);
   if (d->cache)
     d->cache->startOver();
@@ -1010,7 +1084,7 @@ void LibraryPane::setSort(int column, bool descending) {
   d->sortColumn = column;
   d->descending = descending;
   const auto keep = d->selectedPaths();
-  d->sortEntries();
+  Impl::sort(d->entries, column, descending);
   d->publish(keep);
 }
 void LibraryPane::setPhotosOnly(bool enabled) {

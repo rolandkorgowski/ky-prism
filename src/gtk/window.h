@@ -7,6 +7,7 @@
 class PhotoView;
 class LibraryPane;
 class VideoView;
+class ServerAccess;
 
 // Main ky-prism window (GTK 4). Behaviour mirrors the reviewed Qt window:
 // tabs, comparison, library, favourites, bookmarks, file operations, EXIF,
@@ -83,4 +84,6 @@ public:
   bool movingToTrash() const;
   // Tests: the library's right-click menu at a point of its visible view.
   void showLibraryMenu(double x, double y);
+  // Tests: the servers, with a program that stands in for ssh.
+  ServerAccess *servers(const QString &ssh);
 };

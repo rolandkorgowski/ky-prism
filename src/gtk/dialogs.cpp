@@ -7,6 +7,7 @@
 #include "library_pane.h"
 #include "local_path.h"
 #include "path_probe.h"
+#include "sftp_place.h"
 #include "table.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
@@ -249,6 +250,7 @@ GtkWidget *oneLine(const QString &verbatim, const char *cssClass,
   gtk_label_set_ellipsize(GTK_LABEL(label), mode);
   return label;
 }
+} // namespace
 GtkWidget *choiceRow(const Choice &choice) {
   auto *line = Gx::hbox(12);
   auto *tile = Gx::hbox();
@@ -295,7 +297,42 @@ GtkWidget *choiceRow(const Choice &choice) {
   gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), line);
   return row;
 }
-} // namespace
+Secret askSecret(GtkWindow *parent, const QString &title, const QString &text,
+                 const QString &detail, const QString &button,
+                 std::function<void(std::optional<QByteArray>)> done) {
+  auto s = shell(parent, title, {}, {}, 460, -1, true);
+  gtk_box_append(GTK_BOX(s.body), wrapped(text));
+  if (!detail.isEmpty()) {
+    auto *asked = wrapped({}, "prism-card");
+    Ui::literal(asked, detail);
+    gtk_box_append(GTK_BOX(s.body), asked);
+  }
+  auto *entry = gtk_password_entry_new();
+  gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(entry), TRUE);
+  Ui::accessible(entry, title);
+  gtk_box_append(GTK_BOX(s.body), entry);
+  auto finish = oneAnswer(
+      parent, s.window, [entry, done = std::move(done)](int accepted) {
+        std::optional<QByteArray> given;
+        if (accepted)
+          given = QByteArray(gtk_editable_get_text(GTK_EDITABLE(entry)));
+        gtk_editable_set_text(GTK_EDITABLE(entry), "");
+        done(std::move(given));
+      });
+  *s.close = [finish] { finish(0); };
+  Gx::on(entry, "activate", [finish] { finish(1); });
+  auto *row = actionRow();
+  gtk_box_append(GTK_BOX(row), spacer());
+  gtk_box_append(GTK_BOX(row),
+                 Ui::button({}, "&Anuluj", {}, [finish] { finish(0); }));
+  auto *accept = Ui::button({}, button, {}, [finish] { finish(1); });
+  Gx::addClass(accept, "suggested");
+  gtk_box_append(GTK_BOX(row), accept);
+  gtk_box_append(GTK_BOX(s.body), row);
+  gtk_window_set_focus(s.window, entry);
+  gtk_window_present(s.window);
+  return {entry, [finish](bool accepted) { finish(accepted); }};
+}
 void choose(GtkWindow *parent, const QString &title, const QString &text,
             const QList<Choice> &choices, const QString &button,
             std::function<void(int)> done) {
@@ -743,6 +780,7 @@ AboutDialog::AboutDialog(GtkWindow *parent) : d(new Impl) {
       {"Ctrl+T / Ctrl+Shift+W", "Nowa karta / zamknij bieżącą kartę"},
       {"Ctrl+Tab / Ctrl+Shift+Tab", "Następna / poprzednia karta"},
       {"Ctrl+U", "Otwórz pendrive"},
+      {"Ctrl+Alt+U", "Połącz z serwerem SSH (SFTP)"},
       {"Ctrl+Shift+P", "Włącz / wyłącz porównanie dwóch zdjęć"},
       {"Ctrl+O", "Otwórz zdjęcie / plik"},
       {"Ctrl+B", "Pokaż / ukryj lewą listę plików"},
@@ -893,7 +931,9 @@ struct BookmarksDialog::Impl {
     const auto path = selected();
     if (path.isEmpty())
       return;
-    if (PathProbe::isDir(path) == PathProbe::Answer::No) {
+    // On a server that is not connected now the window connects to it first.
+    if (PathProbe::isDir(path) == PathProbe::Answer::No &&
+        !SftpPlaces::contains(path)) {
       Ui::text(message, "Katalog jest niedostępny: " + path);
       return;
     }

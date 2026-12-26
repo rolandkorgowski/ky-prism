@@ -2,6 +2,46 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.24.0 — zdjęcia i filmy z serwera SSH (SFTP)
+
+- Przycisk „Serwer SSH” nad listą plików albo `Ctrl+Alt+U` łączy z serwerem
+  i pokazuje jego folder jak każdy inny: lista, miniatury, zdjęcia, RAW
+  i filmy. Adres to `użytkownik@serwer`, opcjonalnie port i folder. Udane
+  połączenia trafiają na listę serwerów, bez haseł.
+- Program używa kluczy i ustawień z `~/.ssh`. Gdy serwer lub klucz wymaga
+  hasła, pyta o nie w oknie i nigdzie go nie zapisuje. Klucz nowego serwera
+  trzeba potwierdzić, a zmieniony klucz przerywa łączenie.
+- Serwer jest tylko do odczytu. Kopiowanie z niego na własny dysk działa,
+  usuwanie i zapis na serwerze są zablokowane.
+- Połączenie robi `sshfs`, bo biblioteki do RAW i filmów czytają tylko zwykłe
+  pliki. Pakiety są opcjonalne: `./run.sh install` w terminalu proponuje je
+  raz, odmowę zapamiętuje, a nieudana instalacja tych pakietów niczego nie
+  przerywa. Bez nich przycisk się nie pokazuje. Na FreeBSD root musi raz
+  zezwolić na montowanie, a na OpenBSD okno pokazuje gotowe polecenie `doas`.
+
+Odporność na serwer, który zamilkł:
+
+- Okno nigdy nie czeka na serwer. Program co 10 sekund sprawdza, czy serwer
+  odpowiada, i mówi o tym na pasku stanu. Najpóźniej po minucie ciszy kończy
+  połączenie, a to zwalnia od razu wszystkie czekające odczyty. Potem łączy
+  się sam do czterech razy, ale tylko gdy logowanie nie wymagało hasła.
+- „Przerwij łączenie” i „Rozłącz” działają od razu, także przy zaciętym
+  serwerze. Zamknięcie programu najpierw kończy połączenia, więc na nie nie
+  czeka.
+- Gdy lista plików wczytuje się dłużej niż 0,8 sekundy, w jej miejscu jest
+  napis i przycisk „Przerwij” (także Esc), a po przerwaniu „Spróbuj ponownie”.
+  Dotyczy to każdego folderu, nie tylko serwera.
+- Serwery mają osobne wątki, więc zacięty serwer nie zajmuje wątków dysków.
+  Długa lista jest sortowana poza wątkiem okna.
+- Duże zdjęcia z folderów sieciowych (SFTP, NFS, SMB) są w Linuksie
+  zamawiane z wyprzedzeniem. Pomiar na udawanym łączu 200 Mb/s z opóźnieniem
+  30 ms: plik 20 MB czyta się 0,96 s zamiast 2,98 s.
+- Testy: `sftp` (adresy, lista serwerów, komunikaty), `sftp_mount` (prawdziwy
+  `sshfs` i `sftp-server` bez sieci: hasła, cisza serwera, wznowienie,
+  sprzątanie; nie blokuje instalacji), `stall` (przerwana lista, osobne wątki)
+  i `gtk_ui` (okno łączenia i zacięty serwer; najdłuższa przerwa okna 18 ms).
+  Nie sprawdzono na FreeBSD, OpenBSD ani na zdalnym serwerze.
+
 ## 0.23.2 — zacięty dysk nie wstrzymuje innych folderów
 
 - Gdy dysk przestał odpowiadać w trakcie wczytywania listy plików, inny folder

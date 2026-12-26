@@ -1,4 +1,5 @@
 #pragma once
+#include "sftp_place.h"
 #include <QFutureWatcher>
 #include <QThreadPool>
 #include <QtConcurrent>
@@ -11,7 +12,8 @@
 // off the interface thread. Only the newest question gets an answer. It does
 // not wait for the ones before it: inside a call to a disk that stopped
 // answering a thread stays for minutes, and folders on other disks must open
-// meanwhile. The number of such threads is limited.
+// meanwhile. The number of such threads is limited, for folders on servers
+// apart: a server that fell silent never takes the threads of the disks.
 template <typename Result> class FolderJob {
 public:
   using Stopped = std::atomic_bool; // looked at between two calls to the disk
@@ -20,8 +22,10 @@ public:
   std::function<void(const QString &folder, Result result)> answered;
 
   FolderJob() {
-    pool.setMaxThreadCount(1 + spare);
-    pool.setThreadPriority(QThread::LowPriority);
+    for (auto *threads : {&pool, &servers}) {
+      threads->setMaxThreadCount(1 + spare);
+      threads->setThreadPriority(QThread::LowPriority);
+    }
   }
   ~FolderJob() {
     stop();
@@ -33,23 +37,33 @@ public:
   void ask(const QString &about, Work how) {
     if (stopped)
       return;
-    cancel();
+    abandon();
     folder = about;
     work = std::move(how);
     open = true;
     start();
+  }
+  // The newest question gets no answer; another one may be asked. A thread
+  // inside a call stays there until the disk answers.
+  void cancel() {
+    open = false;
+    abandon();
   }
   // The newest question has no answer yet.
   bool asking() const { return open; }
   // No answer comes any more.
   void stop() {
     stopped = true;
-    open = false;
     cancel();
   }
   // No thread is busy; destroying this object then never waits.
-  bool idle() const { return !pool.activeThreadCount(); }
-  void wait() { pool.waitForDone(); }
+  bool idle() const {
+    return !pool.activeThreadCount() && !servers.activeThreadCount();
+  }
+  void wait() {
+    pool.waitForDone();
+    servers.waitForDone();
+  }
 
 private:
   static constexpr int spare = 4;
@@ -57,14 +71,14 @@ private:
     QString folder;
     std::shared_ptr<Stopped> token;
   };
-  QThreadPool pool;
+  QThreadPool pool, servers;
   QObject context; // owns the watchers
   std::vector<Run> running;
   QString folder;
   Work work;
   bool open = false, stopped = false;
 
-  void cancel() {
+  void abandon() {
     for (const auto &run : running)
       run.token->store(true);
   }
@@ -93,7 +107,8 @@ private:
                        if (answered)
                          answered(about, watcher->result());
                      });
-    watcher->setFuture(QtConcurrent::run(&pool, [work = work, about = folder, token] {
+    auto *threads = SftpPlaces::contains(folder) ? &servers : &pool;
+    watcher->setFuture(QtConcurrent::run(threads, [work = work, about = folder, token] {
       return token->load() ? Result() : work(about, *token);
     }));
   }

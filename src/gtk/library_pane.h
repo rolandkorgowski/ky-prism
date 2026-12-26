@@ -50,6 +50,11 @@ public:
   int textureKiB() const;
   QStringList names() const;
   bool scanning() const;
+  // The folder has been listed for a while and the card with "cancel" shows.
+  bool waiting() const;
+  // Leaves the listing; a disk that does not answer keeps its thread, not the
+  // window. The card then offers to try again.
+  void cancelListing();
   bool activateRow(int row);
   // Whether a point (in the visible view's coordinates) lies on an entry
   // rather than on the header, a scrollbar or empty space.
@@ -85,4 +90,6 @@ public:
   // the selection. (x, y) are in the visible view's coordinates.
   std::function<void(double x, double y)> menuRequested;
   std::function<void()> listed;
+  // The user left a listing that took too long.
+  std::function<void()> cancelled;
 };

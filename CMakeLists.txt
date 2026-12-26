@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.23.2 LANGUAGES CXX)
+project(KyPrism VERSION 0.24.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # C++20 as this program uses it: GCC 11, Clang 16. An older one would end in
@@ -61,7 +61,7 @@ add_library(prism_engine STATIC
  src/tiff_rows.cpp
  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/turned_copy.cpp src/print_layout.cpp
  src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
- src/system_memory.cpp)
+ src/system_memory.cpp src/ask_pass.cpp src/sftp_place.cpp src/sftp_link.cpp)
 target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB JPEG::JPEG Threads::Threads ${CMAKE_DL_LIBS})
 
@@ -145,7 +145,7 @@ prism_harden(prism_engine ${PRISM_WERROR_FLAG})
 add_library(prism_gtk STATIC
  src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
  src/gtk/dialogs.cpp src/gtk/duplicates.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
- src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp
+ src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp src/gtk/server.cpp
  src/gtk/video_view.cpp src/gtk/video_player.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
 target_include_directories(prism_gtk PUBLIC src src/gtk)
@@ -289,6 +289,17 @@ target_link_libraries(prism-stall-test PRIVATE prism_engine)
 target_compile_options(prism-stall-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})
 add_test(NAME stall COMMAND prism-stall-test)
 set_tests_properties(stall PROPERTIES TIMEOUT 60)
+# Addresses, saved servers and messages; then, as sftp_mount, a server without
+# a network: sshfs talks to the system's sftp-server. Where sshfs, sftp-server
+# or FUSE is missing it reports SKIP (77). Label "mount": it depends on time
+# and on the system, so it is never a gate for installation.
+add_executable(prism-sftp-test tests/sftp.cpp)
+target_link_libraries(prism-sftp-test PRIVATE prism_engine)
+target_compile_options(prism-sftp-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})
+add_test(NAME sftp COMMAND prism-sftp-test)
+add_test(NAME sftp_mount COMMAND prism-sftp-test --mount)
+set_tests_properties(sftp sftp_mount PROPERTIES TIMEOUT 120 ENVIRONMENT "PRISM_JPEG_BACKEND=cpu")
+set_tests_properties(sftp_mount PROPERTIES SKIP_RETURN_CODE 77 LABELS mount)
 add_executable(prism-formats-test tests/formats.cpp)
 target_link_libraries(prism-formats-test PRIVATE prism_engine)
 target_compile_options(prism-formats-test PRIVATE -Wall -Wextra -Wpedantic ${PRISM_WERROR_FLAG})

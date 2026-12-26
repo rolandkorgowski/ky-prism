@@ -300,6 +300,11 @@ To see what is missing without installing anything:
 - Finds duplicate photos and videos by their content, whatever their names.
   Copies are chosen in a list with thumbnails and go to the trash after one
   question; one copy of each always stays.
+- Browses photos and videos on an SSH server (SFTP) with `Ctrl+Alt+U`, read
+  only. It uses the keys and settings from `~/.ssh`, asks for a password when
+  needed and never saves it. Needs the optional packages `sshfs` and `ssh`
+  (offered once by `./run.sh install`); without them the feature is hidden. On
+  FreeBSD root has to allow it once, on OpenBSD root makes the connection.
 - Favourites, bookmarks, EXIF panel and copying to USB drives. Originals are never modified; the only changes are the ones you
   confirm in a question (Overwrite when copying into a folder, a move to the
   trash).

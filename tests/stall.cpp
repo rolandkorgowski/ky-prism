@@ -39,7 +39,7 @@ void folders(const QByteArray &fifo) {
   };
   const auto ask = [&](const QString &folder) {
     job.ask(folder, [&](const QString &about, const std::atomic_bool &) {
-      if (about.startsWith("zaciety")) {
+      if (about.contains("zaciety")) {
         ++entered;
         ++inside;
         blocks(fifo);
@@ -80,6 +80,33 @@ void folders(const QByteArray &fifo) {
   ask("e");
   check(until([&] { return !job.asking(); }) && answers.last() == "e",
         "and the others still open");
+  // Left by the user, then asked for again: one answer, when the disk is back.
+  ask("zaciety");
+  job.cancel();
+  check(!job.asking(), "a listing that waits can be left at once");
+  const auto left = answers;
+  ask("zaciety");
+  check(job.asking() && !until([&] { return entered > 1; }, 100) &&
+            answers == left,
+        "and asked for again without a second thread");
+  // A server that fell silent takes none of the threads of the disks.
+  for (int i = 1; i < 8; ++i) {
+    ask(SftpPlaces::root() + QString("/nas/zaciety%1").arg(i));
+    until([&] { return inside == 1 + std::min(i, 5); }, 1000);
+    job.cancel();
+  }
+  check(inside == 6, "the number of threads for servers is limited too");
+  ask("lokalny");
+  check(until([&] { return !job.asking(); }) && answers.last() == "lokalny",
+        "folders on disks open while a server is silent");
+  {
+    const int server = ::open(fifo.constData(), O_RDWR | O_CLOEXEC);
+    check(until([&] { return inside == 0; }), "everything answers again");
+    ::close(server);
+  }
+  entered = 0;
+  ask("zaciety");
+  check(until([&] { return inside == 1; }), "stuck once more");
   // Five stuck folders take every thread; none is started beyond that.
   for (int i = 2; i < 8; ++i) {
     ask(QString("zaciety%1").arg(i));

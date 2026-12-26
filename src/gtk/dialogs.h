@@ -4,6 +4,7 @@
 #include <QStringList>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class Favorites;
 struct UsbEntry;
@@ -36,6 +37,17 @@ struct Choice {
 void choose(GtkWindow *parent, const QString &title, const QString &text,
             const QList<Choice> &choices, const QString &button,
             std::function<void(int)> done);
+GtkWidget *choiceRow(const Choice &choice); // a row of such a list
+// Modal question for a password. The entry keeps it in memory that is wiped
+// and never swapped out; nothing when cancelled. Owners that go away use
+// dismissAll(). `done(true)` accepts what is typed, as the button does.
+struct Secret {
+  GtkWidget *entry;
+  std::function<void(bool)> done;
+};
+Secret askSecret(GtkWindow *parent, const QString &title, const QString &text,
+                 const QString &detail, const QString &button,
+                 std::function<void(std::optional<QByteArray>)> done);
 // The same for the attached drives.
 void chooseDrive(GtkWindow *parent, const QList<UsbEntry> &drives,
                  std::function<void(int)> done);

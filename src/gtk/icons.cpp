@@ -331,6 +331,17 @@ void draw(cairo_t *cr, const QString &name, double x, double y, double size,
     p.line(14, 4, 14, 6);
     p.line(10, 13, 14, 13);
     p.line(12, 13, 12, 18);
+  } else if (name == "server") {
+    p.setBrush(soft);
+    p.roundedRect(3, 3.5, 18, 7.5, 2.4);
+    p.roundedRect(3, 13, 18, 7.5, 2.4);
+    p.noBrush();
+    p.line(12, 7.25, 17.5, 7.25);
+    p.line(12, 16.75, 17.5, 16.75);
+    p.noPen();
+    p.setBrush(ink);
+    p.circle(7, 7.25, 1.1);
+    p.circle(7, 16.75, 1.1);
   } else if (name == "disk") {
     p.setBrush(soft);
     p.roundedRect(2.5, 5, 19, 14, 3);

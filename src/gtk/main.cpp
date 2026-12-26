@@ -1,6 +1,7 @@
 // ky-prism — GTK 4 front end.
 #include "gtkbase.h"
 #include "allocator.h"
+#include "ask_pass.h"
 #include "document.h"
 #include "exit_deadline.h"
 #include "language.h"
@@ -20,6 +21,9 @@
 #include <vips/vips8>
 
 int main(int argc, char **argv) {
+  // Started by ssh to ask the window for a password: nothing else happens.
+  if (const int answered = AskPass::answerSsh(argc, argv); answered >= 0)
+    return answered;
   tuneAllocator();
   const QString cacheRoot = qEnvironmentVariable(
       "PRISM_CACHE_DIR",

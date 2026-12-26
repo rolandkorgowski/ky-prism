@@ -18,7 +18,7 @@
 #   ./run.sh build | test        kompilacja / kompilacja i wszystkie testy
 #   ./run.sh run [ZDJĘCIE]       uruchom zbudowany program
 #   ./run.sh backup [--ustawienia|--program]
-#                                kopia do ./backups/: same ustawienia (ulubione, zakładki,
+#                                kopia do ./backups/: same ustawienia (ulubione, zakładki, serwery,
 #                                język, krycie) albo cały program (źródła, historia git,
 #                                zbudowany program, ustawienia); bez opcji — wybór
 #   ./run.sh restore PLIK        przywróć ustawienia z kopii albo z paczki export
@@ -27,7 +27,7 @@
 #                                źródła, kompilacja na miejscu), --konto (inne konto tego
 #                                komputera: także gotowy program); bez opcji — wybór
 #   ./run.sh import [PLIK]       w rozpakowanej paczce: ustawienia z paczki
-#   ./run.sh dependencies [check|plan|install]
+#   ./run.sh dependencies [check|plan|install|video|remote]
 #   ./run.sh verify              zgodność zainstalowanych plików z rejestrem
 #   ./run.sh gtk-test [--screenshots KATALOG | --stress N]
 #   ./run.sh diagnose-hang PID [--seconds N]
@@ -151,8 +151,9 @@ case "$action" in
         if [ "$action" = install ] && [ "$compile" = 0 ] && [ ! -f "$root/build/ky-prism" ] \
             && prism_py prebuilt-ok; then
             say "Instalacja gotowego programu z paczki (bez kompilacji; ./run.sh install --kompiluj wymusza kompilację)"
-            # Filmy są opcjonalne: tu tylko informacja, co jeszcze doinstalować.
+            # Filmy i serwery SSH są opcjonalne: tu tylko informacja, co jeszcze doinstalować.
             python3 -B "$root/dependencies.py" video || true
+            python3 -B "$root/dependencies.py" remote || true
             exec python3 -B "$root/package.py" install --prebuilt
         fi
         python3 -B "$root/i18n/generate.py" --check
@@ -162,8 +163,9 @@ case "$action" in
         [ "$action" = build ] && exit 0
         # Test prawdziwego okna (etykieta "display") zależy od kompozytora:
         # należy do build/test, ale nigdy nie blokuje instalacji.
-        # Długi test stabilności filmów (etykieta "stress", ok. 75 s) też.
-        if [ "$action" = install ]; then ctest --test-dir "$root/build" --output-on-failure -LE 'display|stress'
+        # Długi test stabilności filmów (etykieta "stress", ok. 75 s) też,
+        # a także próba połączenia z serwerem przez sshfs (etykieta "mount").
+        if [ "$action" = install ]; then ctest --test-dir "$root/build" --output-on-failure -LE 'display|stress|mount'
         else ctest --test-dir "$root/build" --output-on-failure; fi
         python3 -B -m unittest discover -s "$root/tests" -p 'test_*.py'
         if [ "$action" = install ]; then exec python3 -B "$root/package.py" install; fi

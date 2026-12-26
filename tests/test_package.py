@@ -49,7 +49,7 @@ class Packaging(unittest.TestCase):
    for command in ['ky-prism','omarchy-prism']:
     version=subprocess.run([str(home/'.local/bin'/command),'--version'],env=launch_env,capture_output=True,text=True,timeout=10)
     self.assertEqual(version.returncode,0,version.stderr)
-    self.assertEqual(version.stdout.strip(),'ky-prism 0.23.2')
+    self.assertEqual(version.stdout.strip(),'ky-prism 0.24.0')
    self.assertIn('Name=ky-prism',desktop)
    self.assertIn('NoDisplay=true',(home/'.local/share/applications/omarchy-prism.desktop').read_text())
    self.assertIn('-- existing',config.read_text());self.assertEqual(config.read_text().count('require("hypr.prism")'),1)
@@ -189,6 +189,43 @@ class NewIntegration(unittest.TestCase):
   run.assert_not_called()
   self.assertIn("pkg_add",out.getvalue());self.assertNotIn('doas pkg_add',out.getvalue())
   self.assertIn('Opcjonalnie, do podglądu filmów: pkg_add ffmpeg',out.getvalue())
+  self.assertIn('Opcjonalnie, do zdjęć z serwerów SSH: pkg_add sshfs-fuse',out.getvalue())
+ def test_ssh_packages_are_offered_once_and_never_fail_the_install(self):
+  from unittest.mock import patch
+  import io,contextlib
+  spec=importlib.util.spec_from_file_location('prism_deps_remote',ROOT/'dependencies.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+  self.assertEqual(set(module.REMOTE_PACKAGES),set(module.PACKAGES))
+  for kind,names in module.REMOTE_PACKAGES.items():
+   # A name one system lacks must not stop the required or the video packages.
+   self.assertFalse(set(names)&{*module.PACKAGES[kind],*module.VIDEO_PACKAGES[kind]})
+  command=['apt-get','install','--no-install-recommends','sshfs']
+  def install(answers,missing,tty=True,code=0,elevate=None,home=None):
+   calls,out=[],io.StringIO()
+   def fake_run(argv,**kwargs):calls.append(argv);return subprocess.CompletedProcess(argv,code)
+   with patch.object(module,'family',return_value='debian'),patch.object(module,'missing',return_value=[]),\
+        patch.object(module,'video_missing',return_value=[]),patch.object(module,'remote_missing',side_effect=missing),\
+        patch.object(module,'remote_plan',return_value=command),patch.object(module.os,'geteuid',return_value=1000),\
+        patch.object(module,'privilege',side_effect=elevate,return_value=['sudo']),patch.object(module.sys.stdin,'isatty',return_value=tty),\
+        patch.object(module,'input',create=True,side_effect=answers),patch.object(module.subprocess,'run',side_effect=fake_run),\
+        patch.dict(os.environ,{'XDG_STATE_HOME':str(home)}),patch.object(sys,'argv',['dependencies.py','install']),\
+        contextlib.redirect_stdout(out):
+    module.main()  # never an exception, never an exit code
+   return calls,out.getvalue()
+  with tempfile.TemporaryDirectory() as tmp:
+   home=Path(tmp);refusal=home/'ky-prism/bez-serwerow-ssh'
+   self.assertEqual(install([],[[]],home=home)[0],[])
+   calls,text=install([''],[['sshfs'],[]],home=home)
+   self.assertEqual(calls,[['sudo',*command]]);self.assertIn('gotowe',text)
+   for code,elevate in [(1,None),(0,RuntimeError('Brak sudo/doas'))]:
+    calls,text=install(['t'],[['sshfs'],['sshfs']],code=code,elevate=elevate,home=home)
+    self.assertIn('Uwaga: ',text)
+   self.assertEqual(install([EOFError()],[['sshfs']],home=home)[0],[])
+   calls,text=install([],[['sshfs']],tty=False,home=home)  # nobody to ask
+   self.assertEqual(calls,[]);self.assertIn('sudo apt-get install',text)
+   self.assertFalse(refusal.exists())
+   self.assertEqual(install(['n'],[['sshfs']],home=home)[0],[]);self.assertTrue(refusal.is_file())
+   calls,text=install([],[['sshfs']],home=home)  # not asked again
+   self.assertEqual(calls,[]);self.assertIn('funkcja opcjonalna',text)
  def test_video_packages_never_fail_the_install(self):
   from unittest.mock import patch
   import io,contextlib
@@ -200,7 +237,7 @@ class NewIntegration(unittest.TestCase):
   for action,expected in [('check',None),('install',None)]:
    calls.clear();out=io.StringIO()
    with patch.object(module,'family',return_value='debian'),patch.object(module,'missing',return_value=[]),\
-        patch.object(module,'video_missing',return_value=['ffmpeg']),patch.object(module,'video_plan',return_value=video),\
+        patch.object(module,'remote_missing',return_value=[]),patch.object(module,'video_missing',return_value=['ffmpeg']),patch.object(module,'video_plan',return_value=video),\
         patch.object(module,'privilege',return_value=['sudo']),patch.object(module.os,'geteuid',return_value=1000),\
         patch.object(module.subprocess,'run',side_effect=fake_run),patch.object(sys,'argv',['dependencies.py',action]),\
         contextlib.redirect_stdout(out):
@@ -219,7 +256,7 @@ class NewIntegration(unittest.TestCase):
   with patch.object(module,'family',return_value='rhel'),patch.object(module,'missing',return_value=['vips-cpp']),\
        patch.object(module,'rhel_repos_missing',return_value=['EPEL','Remi-safe']),patch.object(module,'rhel_major',return_value='10'),\
        patch.object(module,'os_release',return_value={'ID':'rhel','VERSION_ID':'10.1'}),\
-       patch.object(module,'video_missing',return_value=[]),patch.object(module,'privilege',return_value=['sudo']),\
+       patch.object(module,'remote_missing',return_value=[]),patch.object(module,'video_missing',return_value=[]),patch.object(module,'privilege',return_value=['sudo']),\
        patch.object(module,'setup_rhel') as setup,patch.object(module.subprocess,'run') as run,\
        patch.object(module.os,'geteuid',return_value=1000),patch.object(sys,'argv',['dependencies.py','install']),\
        contextlib.redirect_stdout(out):

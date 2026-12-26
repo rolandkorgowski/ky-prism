@@ -1,4 +1,5 @@
 #include "raster_source.h"
+#include "read_ahead.h"
 #include <QByteArray>
 #include <QFile>
 #include <QtEndian>
@@ -20,6 +21,7 @@ struct Input {
   std::unique_ptr<char[]> whole;
   std::mutex mutex;
   std::shared_ptr<std::atomic_bool> cancel;
+  ReadAhead ahead;
   ~Input() {
     if (fd >= 0)
       ::close(fd);
@@ -164,6 +166,7 @@ void loadWhole(Input &in) {
   std::unique_ptr<char[]> bytes(new char[size_t(in.size)]);
   for (qint64 done = 0; done < in.size;) {
     in.checkStopped();
+    in.ahead.soon(done);
     n = ::pread(in.fd, bytes.get() + done,
                 size_t(std::min<qint64>(in.size - done, 1024 * 1024)), done);
     if (n < 0 && errno == EINTR)
@@ -186,6 +189,7 @@ RasterSource::RasterSource(const QString &path,
       st.st_size < 0)
     throw std::runtime_error("Nie można otworzyć źródła obrazu");
   input->size = st.st_size;
+  input->ahead.open(input->fd, input->size);
   loadWhole(*input);
   if (!input->whole)
     prepare(*input, renderedTiff, rgbPreview, skippedLayers);
@@ -224,6 +228,7 @@ RasterSource::RasterSource(const QString &path,
           memcpy(static_cast<char *>(buffer) + begin - s.position,
                  s.patch.constData() + begin - s.patchOffset,
                  size_t(end - begin));
+        s.ahead.done(s.position, n);
         s.position += n;
         return n;
       })),

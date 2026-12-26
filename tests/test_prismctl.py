@@ -28,6 +28,7 @@ class Transfer(unittest.TestCase):
         self.config.mkdir(parents=True)
         (self.data / 'favorites.json').write_text('{"version":1,"photos":[]}')
         (self.data / 'bookmarks.json').write_text('["/zdjęcia"]')
+        (self.data / 'servers.json').write_text('[{"user":"jan","host":"nas","folder":"foto","port":0}]')
         (self.data / 'language.json').write_text('{"version":1,"language":"en","extra":"dropped"}')
         (self.config / 'appearance.json').write_text(
             '{"ui_opacity_percent":80,"smooth_zoom":true,"video_preview":false,"video_autoplay":true,"other":1}')
@@ -59,7 +60,9 @@ class Transfer(unittest.TestCase):
         # Restore into a changed account: current settings are saved first.
         (self.data / 'language.json').write_text('{"version":1,"language":"pl"}')
         (self.data / 'bookmarks.json').unlink()
+        (self.data / 'servers.json').unlink()
         self.ctl('restore', str(archive))
+        self.assertEqual(json.loads((self.data / 'servers.json').read_text())[0]['host'], 'nas')
         self.assertEqual(json.loads((self.data / 'language.json').read_text())['language'], 'en')
         self.assertEqual((self.data / 'bookmarks.json').read_text(), '["/zdjęcia"]')
         self.assertEqual((self.data / 'bookmarks.json').stat().st_mode & 0o777, 0o600)

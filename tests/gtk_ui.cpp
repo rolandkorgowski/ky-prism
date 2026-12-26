@@ -20,6 +20,7 @@
 #include "nvjpeg_backend.h"
 #include "photo_view.h"
 #include "print_layout.h"
+#include "server.h"
 #include "settings.h"
 #include "stall_fixture.h"
 #include "theme.h"
@@ -52,6 +53,7 @@
 #include <thread>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <csignal>
 #include <dlfcn.h>
 #if defined(__GLIBC__)
@@ -3177,6 +3179,223 @@ void turningScenario(const QString &work) {
   window.close();
   waitFor([&] { return window.shuttingDown(); }, "turning window closed");
 }
+// A folder that takes long to list, and photos on an SSH server: sshfs and
+// sftp-server of this system, with a script in the place of ssh.
+qint64 longestAway(const std::function<bool()> &done, int milliseconds = 8000) {
+  QElapsedTimer clock, lap;
+  clock.start();
+  qint64 longest = 0;
+  while (!done() && clock.elapsed() < milliseconds) {
+    lap.start();
+    while (g_main_context_iteration(nullptr, FALSE)) {
+    }
+    longest = std::max(longest, lap.elapsed());
+    g_usleep(2000);
+  }
+  return longest;
+}
+void serverScenario(const QString &work) {
+  const QString here = work + "/serwery", server = here + "/serwer";
+  QDir().mkpath(server + "/duzo");
+  QDir().mkpath(here + "/lokalny");
+  solid(server + "/a.jpg", 640, 480, {200, 40, 30});
+  solid(server + "/b.jpg", 640, 480, {30, 160, 60});
+  solid(here + "/lokalny/c.jpg", 640, 480, {30, 60, 160});
+  for (int i = 0; i < 3000; ++i) {
+    QFile file(server + QString("/duzo/IMG_%1.jpg").arg(i));
+    check(file.open(QIODevice::WriteOnly), "server fixture");
+  }
+  PrismWindow window;
+  auto *gtkWindow = window.window();
+  window.show();
+  waitFor([&] { return gtk_widget_get_mapped(GTK_WIDGET(gtkWindow)); },
+          "server window mapped");
+  auto *library = window.library();
+  const auto listed = [&](const QString &folder, int count) {
+    waitFor([&] {
+      return window.currentDirectory() == folder && !library->scanning() &&
+             library->count() == count;
+    }, "server folder listed");
+  };
+  window.browse(here + "/lokalny");
+  listed(here + "/lokalny", 1);
+
+  // A disk that does not answer: said so, left with one button, tried again.
+  stuckFolder().set(server);
+  window.browse(server);
+  check(!library->waiting(), "a folder that answers soon shows no card");
+  waitFor([&] { return library->waiting(); }, "the card of a slow folder");
+  pump(200);
+  shot(GTK_WIDGET(gtkWindow), "43-slow-folder");
+  check(pressIn(library->widget(), "Przerwij"), "the listing can be left");
+  check(!library->scanning() && !library->waiting() &&
+            window.statusText().contains("Przerwano"),
+        "the listing was left at once");
+  window.browse(here + "/lokalny");
+  listed(here + "/lokalny", 1);
+  window.browse(server);
+  waitFor([&] { return library->waiting(); }, "the card once more");
+  check(window.trigger("escape") && !library->scanning(), "Esc leaves it too");
+  stuckFolder().set({});
+  waitFor([&] { return stuckFolder().count() == 0; }, "the disk answers");
+  check(pressIn(library->widget(), "Spróbuj ponownie"), "tried again");
+  listed(server, 3);
+  std::cout << "gtk ui: slow folder ok\n";
+
+  // The window without a server.
+  // The stand-in first: no real ssh may start. The name exists nowhere.
+  const QString script = here + "/ssh", pidFile = here + "/pid";
+  auto *servers = window.servers(script);
+  check(window.trigger("servers"), "the servers window");
+  waitFor([&] { return servers->visible(); }, "servers window shown");
+  const auto tools = SftpTools::find();
+  check(servers->messageText().contains(tools.ready() ? "tylko do odczytu"
+                                                      : "sshfs"),
+        "the window says what it is for or what it needs");
+  pump(300);
+  shot(GTK_WIDGET(servers->window()), "44-servers");
+  servers->connectTo(SftpPlace{"jan", "nas.invalid", {}, 70000});
+  check(!servers->connecting(), "a wrong port is refused");
+  servers->hide();
+  QString daemon;
+  for (const char *at :
+       {"/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server", "/usr/libexec/sftp-server"})
+    if (daemon.isEmpty() && QFileInfo(at).isExecutable())
+      daemon = at;
+  if (!tools.ready() || tools.rootOnly || daemon.isEmpty() ||
+      ::access("/dev/fuse", R_OK | W_OK)) {
+    std::cout << "gtk ui: no sshfs here, servers skipped\n";
+    window.close();
+    return;
+  }
+  {
+    QFile file(script);
+    check(file.open(QIODevice::WriteOnly), "ssh stand-in");
+    file.write("#!/bin/sh\n"
+               "a=$(\"$SSH_ASKPASS\" \"jan@nas.invalid's password: \") || exit 255\n"
+               "if [ \"$a\" != tajne ]; then\n"
+               "  echo 'jan@nas.invalid: Permission denied (password).' >&2; exit 255\n"
+               "fi\n"
+               "echo $$ > '" + pidFile.toUtf8() + "'\n"
+               "exec " + daemon.toUtf8() + "\n");
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+  }
+  const auto pid = [&] {
+    QFile file(pidFile);
+    return file.open(QIODevice::ReadOnly) ? pid_t(file.readAll().trimmed().toInt())
+                                          : 0;
+  };
+  const SftpPlace place{"jan", "nas.invalid", server, 0};
+  const auto login = [&](const char *password) {
+    waitFor([&] { return dialogOf(servers->window()) != nullptr; },
+            "the question for a password");
+    pump(200);
+    if (password)
+      check(servers->answerForTest(password), "a password typed");
+  };
+  window.trigger("servers");
+  servers->connectTo(place);
+  check(servers->connecting() && servers->visible(), "connecting");
+  login(nullptr);
+  shot(GTK_WIDGET(dialogOf(servers->window())), "45-password");
+  check(servers->answerForTest("zle"), "a wrong password");
+  waitFor([&] { return !servers->connecting(); }, "a wrong password refused");
+  check(servers->messageText().contains("odrzucił logowanie") &&
+            window.currentDirectory() == server,
+        "the reason is shown, the window stays where it was");
+  pump(200);
+  shot(GTK_WIDGET(servers->window()), "46-refused");
+  servers->connectTo(place);
+  login("tajne");
+  const QString remote = SftpPlaces::root() + "/jan@nas.invalid" + server;
+  listed(remote, 3);
+  check(!servers->visible() && !servers->connecting(), "connected");
+  window.open(remote + "/a.jpg");
+  waitFor([&] {
+    return window.currentPhoto() == remote + "/a.jpg" &&
+           window.primaryView()->imageSize() == QSize(640, 480);
+  }, "a photo from the server");
+  window.trigger("trashPhoto");
+  check(window.statusText().contains("tylko do odczytu") &&
+            !window.movingToTrash() && QFileInfo::exists(server + "/a.jpg"),
+        "nothing on the server is deleted");
+  window.trigger("servers");
+  waitFor([&] { return servers->visible(); }, "servers window again");
+  servers->connectTo(place); // the folder is open already: no question
+  waitFor([&] { return !servers->connecting(); }, "the same connection");
+  if (auto *other = dialogOf(servers->window()))
+    throw std::runtime_error(
+        std::string("no second password; this window is open: ") +
+        gtk_window_get_title(other));
+  window.trigger("servers");
+  pump(300);
+  shot(GTK_WIDGET(servers->window()), "47-connected");
+  {
+    auto *area = content(servers->window());
+    auto *row = gtk_list_box_get_row_at_index(
+        GTK_LIST_BOX(findType(area, GTK_TYPE_LIST_BOX)), 0);
+    check(row && gtk_widget_get_height(findType(area, GTK_TYPE_SCROLLED_WINDOW)) >=
+                     gtk_widget_get_height(GTK_WIDGET(row)),
+          "a saved server is shown as a whole row");
+  }
+  servers->hide();
+
+  // The server falls silent in the middle: the window goes on, other folders
+  // open, and the list that waits can be left.
+  ::kill(pid(), SIGSTOP);
+  window.browse(remote + "/duzo");
+  qint64 away = longestAway([&] { return library->waiting(); });
+  check(library->waiting(), "a silent server shows the card");
+  library->cancelListing();
+  window.browse(here + "/lokalny");
+  away = std::max(away, longestAway([&] {
+    return !library->scanning() && library->count() == 1;
+  }));
+  check(library->count() == 1, "another folder opens meanwhile");
+  window.open(here + "/lokalny/c.jpg");
+  away = std::max(away, longestAway([&] {
+    return window.currentPhoto() == here + "/lokalny/c.jpg" &&
+           window.primaryView()->imageSize() == QSize(640, 480);
+  }));
+  check(away < 900, qPrintable(QString("the window was held up for %1 ms")
+                                   .arg(away)));
+  ::kill(pid(), SIGCONT);
+  window.browse(remote + "/duzo");
+  listed(remote + "/duzo", 3000);
+  // Disconnecting a silent server frees what waits for it.
+  ::kill(pid(), SIGSTOP);
+  window.browse(remote);
+  pump(100);
+  QElapsedTimer clock;
+  clock.start();
+  servers->disconnect(remote);
+  check(clock.elapsed() < 2000, "disconnecting does not wait for the server");
+  waitFor([&] { return window.currentDirectory() == QDir::homePath(); },
+          "the window left the server");
+  check(!QFileInfo::exists(remote), "disconnected");
+  // A bookmark from the server connects again; closing gives it up.
+  window.browse(remote);
+  check(servers->visible() && servers->connecting(), "a saved path connects");
+  login(nullptr);
+  servers->cancel();
+  waitFor([&] { return !dialogOf(servers->window()); }, "the question left");
+  check(!servers->connecting() &&
+            servers->messageText().contains("Przerwano łączenie"),
+        "connecting was given up");
+  // The program ends while the server is silent.
+  servers->connectTo(place);
+  login("tajne");
+  listed(remote, 3);
+  ::kill(pid(), SIGSTOP);
+  window.browse(remote + "/duzo");
+  pump(100);
+  clock.restart();
+  window.close();
+  waitFor([&] { return window.shuttingDown(); }, "server window closed");
+  std::cout << "gtk ui: servers ok, longest pause of the window " << away
+            << " ms, closed after " << clock.elapsed() << " ms\n";
+}
 void readmeShot(const QString &photos, const QString &out) {
   PrismWindow window;
   gtk_window_set_default_size(window.window(), 1440, 900);
@@ -3485,6 +3704,8 @@ int xdotoolDrag(const QString &photos) {
 }
 
 int main(int argc, char **argv) {
+  if (const int answered = AskPass::answerSsh(argc, argv); answered >= 0)
+    return answered; // started by ssh, see serverScenario()
   // Never touch the user's own preferences, favourites or caches.
   QTemporaryDir home;
   if (!home.isValid())
@@ -3493,6 +3714,7 @@ int main(int argc, char **argv) {
     QDir().mkpath(home.path() + "/" + name);
   qputenv("XDG_DATA_HOME", (home.path() + "/data").toUtf8());
   qputenv("XDG_CONFIG_HOME", (home.path() + "/config").toUtf8());
+  qputenv("PRISM_SFTP_DIR", (home.path() + "/polaczenia").toUtf8());
   // The GPU driver's compiled-shader cache stays where it normally is: a
   // cold cache would add a one-time compile stall that users do not see.
   const QString userCache = qEnvironmentVariableIsEmpty("XDG_CACHE_HOME")
@@ -3511,10 +3733,12 @@ int main(int argc, char **argv) {
     qputenv("GSK_RENDERER", "gl");
   QString readmePhotos, readmeOut;
   int stressRounds = 0;
-  bool pointerDrags = false, turningOnly = false;
+  bool pointerDrags = false, turningOnly = false, serversOnly = false;
   for (int i = 1; i < argc; ++i)
     if (QString(argv[i]) == "--turning")
       turningOnly = true;
+    else if (QString(argv[i]) == "--servers")
+      serversOnly = true;
   for (int i = 1; i < argc; ++i)
     if (QString(argv[i]) == "--xdotool-drag")
       pointerDrags = true;
@@ -3570,10 +3794,13 @@ int main(int argc, char **argv) {
       vips_shutdown();
       return result;
     }
-    if (turningOnly) {
+    if (turningOnly || serversOnly) {
       PrismLanguage::initialize();
       Theme::install();
-      turningScenario(home.path() + "/work");
+      if (turningOnly)
+        turningScenario(home.path() + "/work");
+      if (serversOnly)
+        serverScenario(home.path() + "/work");
       Theme::shutdown();
       NvjpegBackend::shutdown();
       Document::clearSharedPreviews();
@@ -3611,6 +3838,7 @@ int main(int argc, char **argv) {
     closeWhileTrashAsked(home.path() + "/work");
     videoScenario(home.path() + "/work");
     turningScenario(home.path() + "/work");
+    serverScenario(home.path() + "/work");
     // Repeated construction/destruction: no worker or widget outlives a window.
     for (int i = 0; i < 3; ++i) {
       PrismWindow window;

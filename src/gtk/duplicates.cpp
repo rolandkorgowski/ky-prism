@@ -3,6 +3,7 @@
 #include "file_ops_core.h"
 #include "icons.h"
 #include "path_probe.h"
+#include "sftp_place.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
@@ -828,6 +829,9 @@ struct DuplicatesDialog::Impl : QObject {
       count();
       return;
     }
+    if (SftpPlaces::contains(result.scan.groups.first().paths.first()))
+      say("Serwer pokazuje dowiązania jak osobne pliki, więc duplikat może być "
+          "dowiązaniem do tego samego pliku. Folder jest tylko do odczytu.");
     risingUntil = g_get_monotonic_time() + 700 * 1000;
     fill();
     count();
@@ -849,6 +853,13 @@ struct DuplicatesDialog::Impl : QObject {
       return;
     askedGroups.clear();
     asked.clear();
+    for (const auto &group : groups)
+      for (const auto &path : std::as_const(group->marked))
+        if (SftpPlaces::contains(path)) {
+          say("Folder na serwerze jest tylko do odczytu. Możesz z niego "
+              "kopiować na swój dysk.");
+          return;
+        }
     for (const auto &group : groups)
       if (!group->marked.isEmpty()) {
         askedGroups.append(group->data);

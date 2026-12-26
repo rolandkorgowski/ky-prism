@@ -8,6 +8,9 @@ Qt >= 6.4.
 
 Video preview is optional: its packages are installed in a second step that
 never fails the installation, and only those the system offers.
+
+Photos on SSH servers are optional as well: sshfs and ssh are proposed once,
+at the end of an installation made in a terminal. A refusal is remembered.
 """
 import argparse
 import os
@@ -82,6 +85,25 @@ VIDEO_PACKAGES = {
                 'gstreamer1-plugins-pulse'],
     'openbsd': ['ffmpeg', 'gstreamer1', 'gst-plugins-base', 'gst-plugins-good', 'gst-plugins-bad', 'gst-plugins-ugly',
                 'gst-libav'],
+}
+
+# Photos and videos on SSH servers (SFTP): sshfs shows the server as a folder,
+# ssh logs in. A group of its own, so a name one system does not have can
+# never stop the packages above.
+REMOTE_PACKAGES = {
+    'arch': ['sshfs', 'openssh'],
+    'debian': ['sshfs', 'openssh-client'],
+    'fedora': ['fuse-sshfs', 'openssh-clients'],
+    # fuse-sshfs from EPEL 10.
+    'rhel': ['fuse-sshfs', 'openssh-clients'],
+    # ssh is in the base system.
+    'freebsd': ['fusefs-sshfs'],
+    'openbsd': ['sshfs-fuse'],
+}
+REMOTE_HINTS = {
+    'freebsd': 'FreeBSD: aby zwykły użytkownik mógł połączyć się z serwerem, root wykonuje: kldload fusefs '
+               'oraz sysctl vfs.usermount=1 (na stałe: sysrc kld_list+=fusefs i wpis w /etc/sysctl.conf).',
+    'openbsd': 'OpenBSD: serwer może podłączyć tylko root; okno „Serwer SSH” pokaże gotowe polecenie doas.',
 }
 
 # Enterprise Linux: signing keys checked against the fingerprints Fedora and
@@ -287,6 +309,22 @@ def video_plan(kind, cached=False):
     return command_for(kind, names) if names else None
 
 
+def remote_missing():
+    """What connecting to SSH servers still lacks; nothing else is affected."""
+    unmount = 'fusermount3' if platform.system() == 'Linux' else 'umount'
+    # Not in every user's PATH on the BSDs.
+    path = os.environ.get('PATH', os.defpath) + ':/sbin:/usr/sbin:/usr/local/sbin'
+    return [name for name in ('sshfs', 'ssh', unmount) if not shutil.which(name, path=path)]
+
+
+def remote_plan(kind, cached=False):
+    """The command that adds the packages for SSH servers, or None."""
+    have = installed(kind, REMOTE_PACKAGES[kind])
+    names = [name for name in REMOTE_PACKAGES[kind] if name not in have]
+    names = available(kind, names, cached) if names else []
+    return command_for(kind, names) if names else None
+
+
 def rhel_major():
     return os_release().get('VERSION_ID', '').split('.')[0]
 
@@ -401,9 +439,61 @@ def report_video(kind, gaps, shown):
     return command
 
 
+def report_remote(kind, gaps, shown):
+    if not gaps:
+        print('Zdjęcia z serwerów SSH (SFTP): sshfs i ssh dostępne.')
+        return
+    print('Zdjęcia z serwerów SSH (SFTP), funkcja opcjonalna — brakuje: ' + ', '.join(gaps))
+    command = remote_plan(kind, cached=True)
+    print('Pakiety do serwerów SSH: ' + shlex.join([*shown, *command]) if command else
+          'Ten system nie oferuje pakietu sshfs; program działa bez tej funkcji.')
+    if kind in REMOTE_HINTS:
+        print(REMOTE_HINTS[kind])
+
+
+def refusal_file():
+    state = os.environ.get('XDG_STATE_HOME', '')
+    return (Path(state) if os.path.isabs(state) else Path.home() / '.local/state') / 'ky-prism/bez-serwerow-ssh'
+
+
+def offer_remote(kind, shown, no_root=False):
+    """The last step of an installation. Whatever happens here, the program is
+    installed; without the packages it only hides this one feature."""
+    try:
+        gaps = remote_missing()
+        if not gaps or no_root or not sys.stdin.isatty() or refusal_file().exists():
+            report_remote(kind, gaps, shown)
+            return
+        command = remote_plan(kind)
+        if not command:
+            report_remote(kind, gaps, shown)
+            return
+        print('\nOpcjonalnie: ky-prism może pokazywać zdjęcia i filmy z serwera SSH (SFTP).\n'
+              'Potrzebuje do tego: ' + shlex.join([*shown, *command]))
+        try:
+            answer = input('Zainstalować teraz? [T/n] ').strip().lower()
+        except EOFError:
+            return
+        if answer not in ('', 't', 'tak', 'y', 'yes'):
+            refusal_file().parent.mkdir(parents=True, exist_ok=True)
+            refusal_file().write_text('Pytanie o sshfs przy instalacji: odpowiedź „nie”. '
+                                      'Usuń ten plik, aby zapytać ponownie.\n')
+            print('Pominięto. Funkcja pojawi się, gdy doinstalujesz pakiety tym poleceniem.')
+            return
+        prefix = privilege()
+        if run_root(prefix, command, check=False).returncode or remote_missing():
+            print('Uwaga: pakietów do serwerów SSH nie udało się zainstalować; reszta programu działa bez nich.')
+        else:
+            print('Zdjęcia z serwerów SSH: gotowe (w programie: Ctrl+Alt+U).')
+        if kind in REMOTE_HINTS:
+            print(REMOTE_HINTS[kind])
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print('Uwaga: pominięto pakiety do serwerów SSH: ' + str(error))
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['check', 'install', 'plan', 'video'], default='check', nargs='?')
+    parser.add_argument('action', choices=['check', 'install', 'plan', 'video', 'remote'], default='check', nargs='?')
     # Never elevate: missing packages are reported with the command for root.
     parser.add_argument('--bez-roota', '--no-root', dest='no_root', action='store_true')
     # Enterprise Linux: explicit consent to enable CRB, EPEL and Remi-safe.
@@ -414,6 +504,9 @@ def main():
     if args.action == 'video':
         report_video(kind, video_missing(kind), shown)
         return
+    if args.action == 'remote':
+        report_remote(kind, remote_missing(), shown)
+        return
     needed = missing(kind)
     if needed and args.no_root and os.geteuid():
         print('Brakuje: ' + ', '.join(needed))
@@ -422,6 +515,7 @@ def main():
             print('Najpierw (CRB, EPEL, Remi-safe z libvips): ' + ' && '.join(rhel_repo_commands(rhel_major())))
         print('Niech root (Ty jako root albo administrator) wykona raz: ' + shlex.join(plan(kind)))
         print('Opcjonalnie, do podglądu filmów: ' + shlex.join(command_for(kind, VIDEO_PACKAGES[kind])))
+        print('Opcjonalnie, do zdjęć z serwerów SSH: ' + shlex.join(command_for(kind, REMOTE_PACKAGES[kind])))
         print('Potem ponów: ./run.sh install --bez-roota')
         sys.exit(3)
     if needed:
@@ -439,6 +533,8 @@ def main():
               + ' && '.join(rhel_repo_commands(rhel_major())))
     gaps = video_missing(kind)
     video = report_video(kind, gaps, shown)
+    if args.action != 'install':
+        report_remote(kind, remote_missing(), shown)
     if args.action == 'plan':
         return
     if args.action != 'install':
@@ -446,9 +542,11 @@ def main():
             sys.exit(2)
         return
     if not needed and not video:
+        offer_remote(kind, shown, args.no_root and os.geteuid())
         return
     if args.no_root and os.geteuid():
         print('Tryb bez roota: pakiety do filmów może doinstalować root poleceniem wyżej.')
+        offer_remote(kind, shown, no_root=True)
         return
     prefix = privilege()
     if repos:
@@ -473,6 +571,7 @@ def main():
     if left:
         print('Podgląd filmów nadal niepełny (' + ', '.join(left) + '); zdjęcia działają. '
               + VIDEO_HINTS.get(kind, ''))
+    offer_remote(kind, shown)
 
 
 if __name__ == '__main__':

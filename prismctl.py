@@ -100,10 +100,23 @@ def _appearance(data):
     return (json.dumps(kept) + '\n').encode()
 
 
+def _servers(data):
+    """Addresses used in "connect to a server"; the program checks them again."""
+    value = json.loads(data)
+    if not isinstance(value, list) or len(value) > 32 or not all(
+            isinstance(item, dict) and set(item) <= {'user', 'host', 'folder', 'port'}
+            and all(isinstance(item.get(key, ''), str) for key in ('user', 'host', 'folder'))
+            and type(item.get('port', 0)) is int and not item.get('user', '').startswith('-')
+            and item.get('host') and not item['host'].startswith('-') for item in value):
+        raise ValueError('nieprawidłowa lista serwerów')
+    return data
+
+
 # (name in the archive, description, location, validator, size limit)
 SETTINGS = [
     ('data/favorites.json', 'ulubione zdjęcia', lambda: data_home() / 'omarchy-prism/favorites.json', _favorites, 8 << 20),
     ('data/bookmarks.json', 'zakładki katalogów', lambda: data_home() / 'omarchy-prism/bookmarks.json', _bookmarks, 128 << 10),
+    ('data/servers.json', 'adresy serwerów SSH (bez haseł)', lambda: data_home() / 'omarchy-prism/servers.json', _servers, 256 << 10),
     ('data/language.json', 'język interfejsu', lambda: data_home() / 'omarchy-prism/language.json', _language, 4 << 10),
     ('config/appearance.json', 'krycie interfejsu, wygładzanie, podgląd i autoodtwarzanie filmów', lambda: config_home() / 'ky-prism/appearance.json', _appearance, 4 << 10),
 ]

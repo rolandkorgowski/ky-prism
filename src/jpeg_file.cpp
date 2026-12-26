@@ -1,5 +1,6 @@
 #include "jpeg_file.h"
 #include "jpeg_pieces.h"
+#include "read_ahead.h"
 #include "system_memory.h"
 #include "together.h"
 #include <QFile>
@@ -48,13 +49,20 @@ QByteArray JpegFile::read(const QString &path, const Token &token, int readers,
   char *const out = encoded.data();
   const qint64 size = st.st_size, block = 1024 * 1024;
   std::atomic<qint64> next{0};
+  // One reader is enough for a small file, except on a network folder.
+  ReadAhead ahead;
+  const bool alone = size <= 8 * block;
+  if (alone)
+    ahead.open(fd, size);
   // Blocks are handed out in order, so a slow disk still reads nearly in a row.
-  together(size > 8 * block ? threads(readers) : 1,
+  together(alone ? 1 : threads(readers),
            [&](const std::atomic_bool &stop) {
              for (qint64 at; !stop && (at = next.fetch_add(block)) < size;)
                for (const qint64 end = std::min(size, at + block); at < end;) {
                  if (token->load())
                    throw std::runtime_error("Anulowano");
+                 if (alone)
+                   ahead.soon(at);
                  const auto n = ::pread(fd, out + at, size_t(end - at), off_t(at));
                  if (n < 0 && errno == EINTR)
                    continue;

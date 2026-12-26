@@ -78,6 +78,30 @@ Na kartach AMD i Intel filmy dekoduje VA-API (wtyczka `va` z tych samych
 pakietów, wybierana sama). Potrzebny jest sterownik VA-API: na Ubuntu z kartą
 AMD pakiet `mesa-va-drivers`. Bez niego filmy dekoduje procesor.
 
+### Zdjęcia z serwera SSH (SFTP): pakiety opcjonalne
+
+Do przeglądania zdjęć i filmów z serwera potrzebne są `sshfs` i `ssh`.
+`./run.sh install` uruchomione w terminalu proponuje je raz, na samym końcu
+zależności. Odmowa jest zapamiętana w `~/.local/state/ky-prism/bez-serwerow-ssh`
+(usuń ten plik, aby zapytać ponownie), a nieudana instalacja tych pakietów
+niczego nie przerywa. Bez nich przycisk „Serwer SSH” się nie pokazuje i reszta
+programu działa jak dotąd. `python3 -B dependencies.py remote` pokazuje, czego
+brakuje.
+
+| System | Pakiety | Co jeszcze |
+| --- | --- | --- |
+| Ubuntu, Debian | `sshfs openssh-client` | — |
+| Arch, Omarchy | `sshfs openssh` | — |
+| Fedora | `fuse-sshfs openssh-clients` | — |
+| RHEL 10 i pochodne | `fuse-sshfs openssh-clients` | EPEL |
+| FreeBSD | `fusefs-sshfs` | root: `kldload fusefs` i `sysctl vfs.usermount=1`, na stałe `sysrc kld_list+=fusefs` i wpis w `/etc/sysctl.conf` |
+| OpenBSD | `sshfs-fuse` | serwer może podłączyć tylko root; okno pokazuje gotowe polecenie `doas` |
+
+W programie: przycisk „Serwer SSH” nad listą albo `Ctrl+Alt+U`, adres w postaci
+`użytkownik@serwer`, opcjonalnie port i folder. Program używa kluczy i ustawień
+z `~/.ssh`. Gdy serwer lub klucz wymaga hasła, pyta o nie w oknie i nigdzie go
+nie zapisuje. Serwer jest podłączany tylko do odczytu.
+
 ### FreeBSD i OpenBSD: po co root i dwa warianty
 
 **Root jest potrzebny wyłącznie do instalacji pakietów systemowych**: GTK,
@@ -162,7 +186,7 @@ i bez libexif. Dlatego:
 
 ```sh
 ./run.sh backup               # w terminalu pyta: ustawienia czy cały program
-./run.sh backup --ustawienia  # ulubione, zakładki, język, krycie interfejsu
+./run.sh backup --ustawienia  # ulubione, zakładki, adresy serwerów, język, krycie interfejsu
 ./run.sh backup --program     # źródła, historia git, zbudowany program + ustawienia
 ./run.sh restore backups/ky-prism-ustawienia-RRRRMMDD-GGMMSS.tar.gz
 ```
@@ -196,8 +220,8 @@ W każdej paczce są `KOPIA.txt` (co zawiera, z jakiego systemu) i
 Na docelowym komputerze lub koncie:
 
 ```sh
-tar xzf ky-prism-0.23.2-przeniesienie.tar.gz
-cd ky-prism-0.23.2
+tar xzf ky-prism-0.24.0-przeniesienie.tar.gz
+cd ky-prism-0.24.0
 ./run.sh
 ```
 
