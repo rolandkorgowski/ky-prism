@@ -269,6 +269,10 @@ void settle(VImage &image) {
     }
   }
   vips_autorot_remove_angle(image.get_image());
+  // The camera's own small picture is not turned: without it every program
+  // makes one from the pixels.
+  if (image.get_typeof("jpeg-thumbnail-data"))
+    image.remove("jpeg-thumbnail-data");
 }
 TurnedCopy::Kind drawPixels(const QString &source, const QString &target,
                             int quarters, bool raw,
@@ -373,11 +377,11 @@ QList<FileSplice> TurnedCopy::tiffOrientation(const Reader &read, qint64 size,
   QList<FileSplice> changes;
   qsizetype place = first.entries.size();
   bool found = false;
-  for (qsizetype at = 0; at < first.entries.size() && !found;
-       at += tiff.entryBytes()) {
+  // To the last one: XMP (700) comes after the orientation (274).
+  for (qsizetype at = 0; at < first.entries.size(); at += tiff.entryBytes()) {
     const char *e = first.entries.constData() + at;
     const auto tag = tiff.u16(e);
-    if (tag == 0x0112) {
+    if (tag == 0x0112 && !found) {
       changes.append({tiff.directory + tiff.countBytes() + at,
                       tiff.entryBytes(), entry});
       found = true;

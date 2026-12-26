@@ -38,7 +38,11 @@ int photo(void *p, const unsigned char *bytes, size_t length, int iw, int ih,
                        : decode(p, bytes, length, iw, ih, reduced, ow, oh,
                                 cancel, arg, error, cap);
 }
-size_t trim(void *) { return 0; }
+size_t trim(void *) {
+  if (std::getenv("PRISM_FAKE_NVJPEG_SLOW_TRIM"))
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  return 0;
+}
 } // namespace
 extern "C" const PrismNvjpegApi *prism_nvjpeg_api() {
   static const PrismNvjpegApi good{prismNvjpegAbi, create, destroy,

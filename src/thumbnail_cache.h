@@ -1,6 +1,7 @@
 #pragma once
 // Toolkit-independent thumbnail decoder and cache (QtCore/QtGui only).
 #include <QCache>
+#include <QDeadlineTimer>
 #include <QFileInfo>
 #include <QHash>
 #include <QImage>
@@ -43,24 +44,39 @@ class ThumbnailCache final : public QObject {
         (*dropped)->push_back(std::move(image));
     }
   };
+  // A job a thread is busy with.
+  struct Run {
+    std::shared_ptr<std::atomic_bool> token;
+    bool video = false;
+    // From the moment it is cancelled: how long it may take to notice.
+    QDeadlineTimer patience{QDeadlineTimer::Forever};
+  };
   std::vector<QImage> *dropping = nullptr;
   // Videos have their own queue and worker: a slow or hanging ffmpeg child
   // never holds up photo thumbnails.
   QThreadPool pool, videoPool;
   QCache<QString, Entry> cache{256 * 1024};
-  QCache<QString, bool> failed{1024};
+  // Files without a thumbnail. A disk that was away cannot be told from a
+  // broken file, so each is tried again: after a minute, then after two, and
+  // so on up to an hour (a broken file must not keep a disk awake).
+  struct Failure {
+    int restMs = 0;
+    QDeadlineTimer until;
+  };
+  QCache<QString, Failure> failed{1024};
   QQueue<Job> queue, videoQueue;
   QSet<QString> queued;
-  QHash<QString, std::shared_ptr<std::atomic_bool>> running;
-  QSet<QString> runningVideoKeys;
-  QTimer pumpDelay, changeDelay, gpuIdle;
+  QHash<QString, Run> running;
+  QTimer pumpDelay, changeDelay, gpuIdle, patienceDelay, retryDelay;
   QString diskDirectory;
-  int workers = 1, photoWorkers = 1, videoWorkers = 1, runningVideos = 0;
+  int workers = 1, photoWorkers = 1, videoWorkers = 1, retryAfter = 60000,
+      patience = 2000;
   int budgetKiB = 0; // the usual cache; fitMemory() may allow more
   bool fixedBudget = false, memoryLow = false;
   quint64 starts = 0, hits = 0, sourceReads = 0, previews = 0;
   quint64 generation = 0;
   bool active = false, paused = false;
+  int working(bool video) const;
   void pump();
   void start(const Job &);
   void notify();
@@ -81,6 +97,13 @@ public:
   void setActive(bool);
   void setPaused(bool);
   void discardRequests();
+  // Another folder is shown: what the last one still loads is not wanted any
+  // more, and files that failed are tried again.
+  void startOver();
+  // For tests: how long (ms) a cancelled job may take before others get its
+  // place, and how long a file is left alone after its first failure.
+  void setPatience(int ms) { patience = ms; }
+  void setRetryAfter(int ms) { retryAfter = ms; }
   // The computer runs short of memory: the oldest thumbnails go, a quarter of
   // the usual cache stays, and photos are decoded one at a time (four 48 Mpx
   // photos at once take gigabytes).

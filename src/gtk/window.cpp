@@ -137,6 +137,8 @@ struct PrismWindow::Impl : QObject {
   std::unique_ptr<FileOpsDialog> fileDialog;
   std::unique_ptr<DuplicatesDialog> duplicatesDialog;
   std::unique_ptr<PhotoPrint> printJob;
+  std::vector<std::unique_ptr<PhotoPrint>> retiredPrints;
+  bool droppingPrints = false;
   GtkWidget *smoothToggle = nullptr;
   bool smoothZoom = PrismSettings::storedSmoothZoom(PrismSettings::appearanceFile());
   void setSmoothZoom(bool enabled) {
@@ -406,7 +408,7 @@ struct PrismWindow::Impl : QObject {
       history.visit(absolute);
     gtk_editable_set_text(GTK_EDITABLE(folderPath), Gx::u8(absolute).constData());
     libraryPane->setDirectory(absolute);
-    thumbnails->discardRequests();
+    thumbnails->startOver();
     if (!switchingTab && activeTabIndex < int(tabWidgets.size())) {
       gtk_widget_set_tooltip_text(tabWidgets[size_t(activeTabIndex)].box,
                                   Gx::u8(absolute).constData());
@@ -639,7 +641,8 @@ struct PrismWindow::Impl : QObject {
     if (isShuttingDown)
       return;
     trashNotice.clear();
-    if (!validLocalPath(name) || !QFileInfo(name).isFile())
+    if (!validLocalPath(name) ||
+        PathProbe::isFile(name) == PathProbe::Answer::No)
       return;
     if (MediaTypes::isVideo(name) || videoShown()) {
       setStatus("Porównanie działa tylko dla zdjęć.");
@@ -1270,8 +1273,9 @@ struct PrismWindow::Impl : QObject {
     }
     const int turns = activeView()->turns();
     const QFileInfo info(photo);
-    const QString folder =
-        QFileInfo(exportFolder).isDir() ? exportFolder : info.absolutePath();
+    const bool again = !exportFolder.isEmpty() &&
+                       PathProbe::isDir(exportFolder) == PathProbe::Answer::Yes;
+    const QString folder = again ? exportFolder : info.absolutePath();
     Dialogs::chooseSaveFile(
         window, turns ? "Zapisz obróconą kopię zdjęcia" : "Eksportuj kopię zdjęcia",
         folder,
@@ -1291,8 +1295,8 @@ struct PrismWindow::Impl : QObject {
     if (QFileInfo(target).suffix().isEmpty() && !suffix.isEmpty())
       target += "." + suffix;
     exportFolder = QFileInfo(target).absolutePath();
-    const QFileInfo existing(target);
-    if (existing.exists() || existing.isSymLink()) {
+    // Without an answer the export decides: it never overwrites a file.
+    if (PathProbe::isTaken(target) == PathProbe::Answer::Yes) {
       Dialogs::message(window, "Plik już istnieje",
                        "ky-prism nie nadpisuje istniejących plików.", target,
                        {"&Anuluj", "Wybierz &inną nazwę"}, 1, 0,
@@ -1370,11 +1374,43 @@ struct PrismWindow::Impl : QObject {
   }
   // Printing: the photos selected in the library, else the displayed one.
   QStringList photosToPrint() const {
-    QStringList result;
-    for (const auto &path : selectedPhotos())
-      if (QFileInfo(path).isFile() && !MediaTypes::isVideo(path))
-        result.append(path);
-    return result;
+    QStringList photos = selectedPhotos();
+    photos.removeIf([](const QString &path) { return MediaTypes::isVideo(path); });
+    // One question about them all. Without an answer in time every photo
+    // stays: the sheet names those that cannot be read.
+    auto present = std::make_shared<QStringList>();
+    const auto answer = PathProbe::ask(
+        [photos, present] {
+          for (const auto &path : photos)
+            if (QFileInfo(path).isFile())
+              present->append(path);
+          return true;
+        },
+        150);
+    return answer == PathProbe::Answer::Yes ? *present : photos;
+  }
+  // A closed print window may still have a preview inside a read on a slow
+  // disk: the job waits for it here, the program does not.
+  void retirePrint() {
+    if (!printJob)
+      return;
+    printJob->retire();
+    retiredPrints.push_back(std::move(printJob));
+    dropPrints();
+  }
+  void dropPrints() {
+    std::erase_if(retiredPrints, [](const auto &job) { return job->idle(); });
+    if (retiredPrints.empty() || droppingPrints)
+      return;
+    droppingPrints = true;
+    Gx::later(
+        [this, live = alive] {
+          if (!*live)
+            return;
+          droppingPrints = false;
+          dropPrints();
+        },
+        50);
   }
   bool startPrint(const QString &pdf = {}, const PrintOptions *options = nullptr) {
     if (isShuttingDown)
@@ -1394,6 +1430,7 @@ struct PrismWindow::Impl : QObject {
       turns.insert(comparedPath, compareView->turns());
     if (!path.isEmpty() && view->turns())
       turns.insert(path, view->turns());
+    retirePrint();
     printJob = std::make_unique<PhotoPrint>(window, photos, turns);
     printJob->status = [this, live = alive](const QString &text) {
       if (*live && !isShuttingDown)
@@ -1403,7 +1440,7 @@ struct PrismWindow::Impl : QObject {
       if (*live)
         Gx::later([this, live] {
           if (*live && printJob && !printJob->running())
-            printJob.reset();
+            retirePrint();
         });
     };
     const int count = int(photos.size());
@@ -2779,7 +2816,9 @@ struct PrismWindow::Impl : QObject {
     Gx::on(window, "unmap", visibility, true);
 
     const QString pictures = QDir::homePath() + "/Pictures";
-    browse(QDir(pictures).exists() ? pictures : QDir::homePath());
+    browse(PathProbe::isDir(pictures) == PathProbe::Answer::Yes
+               ? pictures
+               : QDir::homePath());
     updateStorage();
     gtk_window_set_focus(window, welcomeButton);
   }
@@ -2826,7 +2865,7 @@ struct PrismWindow::Impl : QObject {
       copyToFolder(files, folder);
       return true;
     case DropSpot::Compare:
-      if (QFileInfo(files.first()).isFile()) {
+      if (PathProbe::isFile(files.first()) != PathProbe::Answer::No) {
         showComparison(files.first());
         return true;
       }
@@ -2853,7 +2892,8 @@ struct PrismWindow::Impl : QObject {
       setStatus("Poczekaj: przenoszenie do kosza jeszcze trwa.");
       return;
     }
-    if (!validLocalPath(folder) || !QFileInfo(folder).isDir())
+    if (!validLocalPath(folder) ||
+        PathProbe::isDir(folder) == PathProbe::Answer::No)
       return;
     dropCancel->store(true);
     auto token = std::make_shared<std::atomic_bool>(false);
@@ -3339,8 +3379,8 @@ struct PrismWindow::Impl : QObject {
   bool forget(const QSet<QString> &gone) {
     bool replaced = false;
     if (!gone.isEmpty()) {
-      for (const auto &moved : gone)
-        siblings.removeAll(moved);
+      siblings.removeIf(
+          [&gone](const QString &file) { return gone.contains(file); });
       // The next photo opened lists the folder again (a listing in flight
       // may still name the moved files, and new files may have appeared).
       scanDirectory.clear();
@@ -3358,14 +3398,16 @@ struct PrismWindow::Impl : QObject {
       const bool leftGone = gone.contains(path),
                  rightGone = gone.contains(comparedPath);
       if (rightGone) {
-        if (!trashNextCompared.isEmpty() && QFileInfo(trashNextCompared).isFile()) {
+        if (!trashNextCompared.isEmpty() &&
+            PathProbe::isFile(trashNextCompared) != PathProbe::Answer::No) {
           showComparison(trashNextCompared);
           replaced = true;
         } else
           closePhotoPane(true);
       }
       if (leftGone) {
-        if (!trashNext.isEmpty() && QFileInfo(trashNext).isFile()) {
+        if (!trashNext.isEmpty() &&
+            PathProbe::isFile(trashNext) != PathProbe::Answer::No) {
           open(trashNext);
           replaced = true;
         } else
@@ -3514,6 +3556,7 @@ PrismWindow::~PrismWindow() {
   d->fileDialog.reset();
   d->duplicatesDialog.reset();
   d->printJob.reset();
+  d->retiredPrints.clear();
   d->usb.reset();
   d->prefetchDelay.stop();
   delete d->prefetch;

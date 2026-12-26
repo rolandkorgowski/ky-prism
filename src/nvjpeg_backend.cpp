@@ -17,13 +17,18 @@
 namespace {
 std::atomic<quint64> successes{0}, misses{0}, whole{0};
 struct Loader {
+  // Unknown: nobody asked for the card yet.
+  enum class State { Unknown, Starting, Ready, Missing };
   std::timed_mutex mutex;
   bool tried = false;
   void *library = nullptr, *context = nullptr;
   const PrismNvjpegApi *api = nullptr;
-  QString note = "nvJPEG: not initialized";
+  // Read without `mutex`, which is held while CUDA starts and while memory is
+  // given back: neither says that a card which was ready is not.
+  std::atomic<State> known{State::Unknown};
   void shutdown() {
     std::lock_guard lock(mutex);
+    known = State::Missing;
     if (context)
       api->destroy(context);
     context = nullptr;
@@ -32,7 +37,7 @@ struct Loader {
     library = nullptr;
     api = nullptr;
     tried = true;
-    note = "nvJPEG: stopped";
+    say("nvJPEG: stopped");
   }
   ~Loader() { shutdown(); }
   bool init() {
@@ -40,6 +45,30 @@ struct Loader {
     if (tried)
       return context;
     tried = true;
+    known = State::Starting;
+    try {
+      load();
+    } catch (const std::exception &e) {
+      say(QString::fromUtf8(e.what()));
+    }
+    // Last: whoever reads "ready" may use the context.
+    known = context ? State::Ready : State::Missing;
+    return context;
+  }
+  // The text of the diagnostics has a lock of its own, never held for long.
+  void say(const QString &text) {
+    std::lock_guard lock(noteMutex);
+    note = text.left(1024);
+  }
+  QString said() {
+    std::lock_guard lock(noteMutex);
+    return note;
+  }
+
+private:
+  std::mutex noteMutex;
+  QString note = "nvJPEG: not initialized";
+  void load() {
     const auto dir = QCoreApplication::applicationDirPath();
     for (const auto &name :
          {dir + "/libprism_nvjpeg.so", dir + "/../lib/libprism_nvjpeg.so"}) {
@@ -52,7 +81,7 @@ struct Loader {
                  .object()
                  .value("enabled")
                  .toBool()) {
-          note = "nvJPEG disabled by build metadata";
+          say("nvJPEG disabled by build metadata");
           continue;
         }
       }
@@ -60,47 +89,41 @@ struct Loader {
           dlopen(QFile::encodeName(name).constData(), RTLD_NOW | RTLD_LOCAL);
       if (library)
         break;
-      note = QString::fromLocal8Bit(dlerror());
+      say(QString::fromLocal8Bit(dlerror()));
     }
     if (!library) {
-      if (note == "nvJPEG: not initialized")
-        note = "nvJPEG module not built";
-      return false;
+      if (said() == "nvJPEG: not initialized")
+        say("nvJPEG module not built");
+      return;
     }
     auto entry =
         reinterpret_cast<PrismNvjpegEntry>(dlsym(library, "prism_nvjpeg_api"));
     if (!entry || !(api = entry()) || api->version != prismNvjpegAbi ||
         !api->create || !api->destroy || !api->decode || !api->photo ||
         !api->trim) {
-      note = "nvJPEG module ABI mismatch";
-      return false;
+      say("nvJPEG module ABI mismatch");
+      return;
     }
     char text[1024]{};
     context = api->create(text, sizeof(text));
-    note = QString::fromUtf8(text);
-    return context;
+    say(QString::fromUtf8(text));
   }
+
+public:
   // Without waiting for CUDA to start: that is then done in the background.
-  enum class State { Starting, Ready, Missing };
   State state() {
-    std::unique_lock lock(mutex, std::try_to_lock);
-    if (!lock.owns_lock())
+    auto now = State::Unknown;
+    if (known.compare_exchange_strong(now, State::Starting)) {
+      QThreadPool::globalInstance()->start([this] { init(); });
       return State::Starting;
-    if (tried)
-      return context ? State::Ready : State::Missing;
-    lock.unlock();
-    QThreadPool::globalInstance()->start([this] { init(); });
-    return State::Starting;
+    }
+    return now;
   }
   // While CUDA starts (up to a second) there is nothing to give back yet, and
   // the interface thread may be the one asking.
   quint64 trim() {
     std::unique_lock lock(mutex, std::chrono::milliseconds(20));
     return lock.owns_lock() && context ? api->trim(context) : 0;
-  }
-  void error(const QString &text) {
-    std::lock_guard lock(mutex);
-    note = text.left(1024);
   }
 };
 Loader &loader() {
@@ -207,7 +230,7 @@ NvjpegBackend::thumbnail(const QString &path, const vips::VImage &header,
     ++successes;
     return image;
   } catch (const std::exception &e) {
-    loader().error(QString::fromUtf8(e.what()));
+    loader().say(QString::fromUtf8(e.what()));
     checkCancelled(token);
     if (mode == "nvjpeg")
       throw;
@@ -255,17 +278,16 @@ NvjpegBackend::photo(const QString &path, const vips::VImage &header,
     return result;
   } catch (const std::exception &e) {
     if (!token->load())
-      module.error(QString::fromUtf8(e.what()));
+      module.say(QString::fromUtf8(e.what()));
     vips_error_clear();
     return {};
   }
 }
 QString NvjpegBackend::diagnostic() {
   auto &m = loader();
-  std::unique_lock lock(m.mutex, std::try_to_lock);
-  if (!lock.owns_lock())
-    return "nvJPEG: initialization in background";
-  return m.note;
+  return m.known == Loader::State::Starting
+             ? QString("nvJPEG: initialization in background")
+             : m.said();
 }
 quint64 NvjpegBackend::decoded() { return successes.load(); }
 quint64 NvjpegBackend::fallbacks() { return misses.load(); }

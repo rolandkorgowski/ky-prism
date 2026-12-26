@@ -25,6 +25,11 @@ public:
   void exportPdf(const QString &file, const PrintOptions &options);
   void cancel();
   bool running() const;
+  // Nobody needs this object any more: its window closes, its work is
+  // cancelled and nothing is reported. Destroying it once it is idle() never
+  // waits.
+  void retire();
+  bool idle() const;
   int pageCount() const;
   // Status line text ("Wysłano do drukarki…", errors).
   std::function<void(const QString &)> status;

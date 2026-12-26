@@ -25,6 +25,11 @@ struct Input {
       ::close(fd);
   }
   bool stopped() const { return cancel && cancel->load(); }
+  // Between two reads: a disk that does not answer takes its time for each.
+  void checkStopped() const {
+    if (stopped())
+      throw std::runtime_error("Anulowano");
+  }
   QByteArray at(quint64 offset, quint64 count) const {
     if (offset > quint64(size) || count > quint64(size) - offset ||
         count > 100000)
@@ -32,6 +37,7 @@ struct Input {
     QByteArray out(qsizetype(count), Qt::Uninitialized);
     quint64 done = 0;
     while (done < count) {
+      checkStopped();
       auto n = ::pread(fd, out.data() + done, size_t(count - done),
                        off_t(offset + done));
       if (n < 0 && errno == EINTR)
@@ -147,6 +153,7 @@ void loadWhole(Input &in) {
     return;
   char head[8];
   ssize_t n;
+  in.checkStopped();
   do {
     n = ::pread(in.fd, head, sizeof head, 0);
   } while (n < 0 && errno == EINTR);
@@ -156,8 +163,7 @@ void loadWhole(Input &in) {
     throw std::runtime_error("Plik HEIC/AVIF jest większy niż 512 MiB.");
   std::unique_ptr<char[]> bytes(new char[size_t(in.size)]);
   for (qint64 done = 0; done < in.size;) {
-    if (in.stopped())
-      throw std::runtime_error("Anulowano");
+    in.checkStopped();
     n = ::pread(in.fd, bytes.get() + done,
                 size_t(std::min<qint64>(in.size - done, 1024 * 1024)), done);
     if (n < 0 && errno == EINTR)
@@ -173,6 +179,7 @@ RasterSource::RasterSource(const QString &path,
                            const std::shared_ptr<std::atomic_bool> &cancel) {
   auto input = std::make_unique<Input>();
   input->cancel = cancel;
+  input->checkStopped();
   input->fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
   struct stat st{};
   if (input->fd < 0 || fstat(input->fd, &st) || !S_ISREG(st.st_mode) ||

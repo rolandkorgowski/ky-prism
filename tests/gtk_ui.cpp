@@ -21,6 +21,7 @@
 #include "photo_view.h"
 #include "print_layout.h"
 #include "settings.h"
+#include "stall_fixture.h"
 #include "theme.h"
 #include "usb_entries.h"
 #include "video_player.h"
@@ -40,9 +41,12 @@
 #include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QVersionNumber>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <csignal>
@@ -1882,6 +1886,53 @@ void scenario(const QString &photos, const QString &config,
     gtk_window_close(dialog);
     waitFor([&] { return !window.printing(); }, "print dialog closed", 20000);
     check(window.statusText() == "Drukowanie anulowane.", "closing the dialog cancels");
+    // Closed while its preview waits for a disk that does not answer: the
+    // program goes on, and the next printing does not wait either.
+    {
+      Stall disk;
+      std::thread watchdog;
+      std::atomic_bool done{false};
+      struct Free {
+        Stall &disk;
+        std::thread &watchdog;
+        std::atomic_bool &done;
+        ~Free() {
+          done = true;
+          disk.end();
+          watchdog.join();
+        }
+      } atLast{disk, watchdog, done};
+      // A window that waits for the disk would wait for ever.
+      watchdog = std::thread([&] {
+        for (int i = 0; i < 1000 && !done; ++i)
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        disk.end();
+      });
+      const auto shown = [] {
+        GtkWindow *found = nullptr;
+        GList *all = gtk_window_list_toplevels();
+        for (GList *l = all; l; l = l->next)
+          if (QString(G_OBJECT_TYPE_NAME(l->data)) == "GtkPrintUnixDialog" &&
+              gtk_widget_get_visible(GTK_WIDGET(l->data)))
+            found = GTK_WINDOW(l->data);
+        g_list_free(all);
+        return found;
+      };
+      disk.set(true);
+      for (int round = 1; round < 3; ++round) {
+        check(window.trigger("print"), "print action on a slow disk");
+        waitFor([&] { return shown() != nullptr; }, "print dialog of a slow disk");
+        waitFor([&] { return disk.set(true) >= round; }, "the preview waits");
+        QElapsedTimer clock;
+        clock.start();
+        gtk_window_close(shown());
+        waitFor([&] { return !window.printing(); }, "closed on a slow disk");
+        pump(200);
+        check(clock.elapsed() < 2000 && !shown(), "the program waited for the disk");
+        check(disk.set(true) >= round, "the preview still waits");
+      }
+    }
+    pump(200); // both jobs come to rest and go away
     // "Print to File" through the dialog: the real job path (GtkPrintJob),
     // without paper. Saved settings preselect the printer and the file.
     {
@@ -2418,23 +2469,31 @@ void scenario(const QString &photos, const QString &config,
     gone();
     check(answer == 0, "the first copy");
   }
-  // From Ctrl+U to the folder of the drive, with a stand-in for lsblk. The
-  // chosen drive is mounted already: nothing is mounted by this test.
+  // From Ctrl+U to the folder of the drive, with stand-ins for lsblk and
+  // udisksctl: nothing is mounted by this test.
   {
     const QString before = window.currentDirectory(), tools = work + "/narzedzia",
-                  mounted = work + "/nosnik";
-    check(QDir().mkpath(tools) && QDir().mkpath(mounted), "USB fixture");
-    QFile script(tools + "/lsblk");
-    check(script.open(QIODevice::WriteOnly), "USB fixture");
-    script.write(("#!/bin/sh\ncat <<'KONIEC'\n"
-                  "{\"blockdevices\":[{\"name\":\"/dev/prism-test1\",\"rm\":true,"
-                  "\"fstype\":\"ext4\",\"label\":\"Pierwszy\",\"mountpoints\":[]},"
-                  "{\"name\":\"/dev/prism-test2\",\"rm\":true,\"fstype\":\"ext4\","
-                  "\"label\":\"Drugi\",\"mountpoints\":[\"" +
-                  mounted + "\"]}]}\nKONIEC\n")
-                     .toUtf8());
-    script.close();
-    script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+                  mounted = work + "/nosnik", fresh = work + "/nowy-nosnik",
+                  mark = tools + "/zamontowany";
+    check(QDir().mkpath(tools) && QDir().mkpath(mounted) && QDir().mkpath(fresh),
+          "USB fixture");
+    const auto tool = [&](const QString &name, const QString &text) {
+      QFile script(tools + "/" + name);
+      check(script.open(QIODevice::WriteOnly) &&
+                script.write(("#!/bin/sh\n" + text).toUtf8()) > 0,
+            "USB fixture");
+      script.close();
+      script.setPermissions(QFile::ReadOwner | QFile::WriteOwner |
+                            QFile::ExeOwner);
+    };
+    tool("lsblk", "first=\n[ -e '" + mark + "' ] && first='\"" + fresh +
+                      "\"'\ncat <<KONIEC\n"
+                      "{\"blockdevices\":[{\"name\":\"/dev/prism-test1\",\"rm\":true,"
+                      "\"fstype\":\"ext4\",\"label\":\"Pierwszy\",\"mountpoints\":[$first]},"
+                      "{\"name\":\"/dev/prism-test2\",\"rm\":true,\"fstype\":\"ext4\","
+                      "\"label\":\"Drugi\",\"mountpoints\":[\"" +
+                      mounted + "\"]}]}\nKONIEC\n");
+    tool("udisksctl", "[ \"$1 $3\" = 'mount /dev/prism-test1' ] && : > '" + mark + "'\n");
     const QByteArray path = qgetenv("PATH");
     qputenv("PATH", tools.toUtf8() + ":" + path);
     check(window.trigger("usb"), "USB action");
@@ -2447,6 +2506,15 @@ void scenario(const QString &photos, const QString &config,
           "the second drive");
     waitFor([&] { return window.currentDirectory() == mounted; },
             "the folder of the drive");
+    // One that is not mounted yet: where it went is asked once more.
+    check(window.trigger("usb"), "USB action");
+    waitFor([&] { return dialogOf(gtkWindow) != nullptr; }, "drives found again");
+    pump(150);
+    check(!QFile::exists(mark) && press(dialogOf(gtkWindow), "Otwórz"),
+          "the first drive");
+    waitFor([&] { return window.currentDirectory() == fresh; },
+            "the folder of the drive just mounted");
+    check(QFile::exists(mark), "mounted by the stand-in");
     qputenv("PATH", path);
     window.browse(before);
     waitFor([&] { return window.currentDirectory() == before; }, "back again");

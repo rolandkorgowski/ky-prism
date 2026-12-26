@@ -65,7 +65,8 @@ bool save(const VImage &image, const QString &path, vips::VOption *options) {
 // past a HEIC photo at the wrong moment). Reaching the end is the test.
 int cancelAnywhere(const QString &path, bool unplug) {
   struct Stop {
-    int calls = 0, at = 0;
+    std::atomic_int calls{0}; // libvips reads on several threads
+    int at = 0;
     QByteArray victim;
     std::shared_ptr<std::atomic_bool> token;
   } stop;

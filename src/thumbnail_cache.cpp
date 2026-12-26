@@ -322,6 +322,9 @@ QImage decodeThumbnail(const QString &path, int edge,
     throw std::runtime_error(heifDecoderMissingText().toStdString());
   }
 }
+// See working(). libheif cannot be stopped while it decodes a photo, which
+// takes up to about two seconds and says nothing about the disk.
+constexpr int spareWorkers = 4;
 ThumbnailCache::ThumbnailCache(QObject *parent)
     : QObject(parent), diskDirectory(ThumbnailDisk::root()) {
   const auto pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
@@ -338,12 +341,12 @@ ThumbnailCache::ThumbnailCache(QObject *parent)
   fixedBudget = overridden;
   cache.setMaxCost(budgetKiB);
   workers = photoWorkers = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
-  pool.setMaxThreadCount(workers);
+  pool.setMaxThreadCount(workers + spareWorkers);
   pool.setThreadPriority(QThread::LowPriority);
   // Each video job is a single-threaded ffmpeg child; two at most, and only
   // on machines with many cores.
   videoWorkers = std::clamp(QThread::idealThreadCount() / 8, 1, 2);
-  videoPool.setMaxThreadCount(videoWorkers);
+  videoPool.setMaxThreadCount(videoWorkers + spareWorkers);
   videoPool.setThreadPriority(QThread::LowPriority);
   pumpDelay.setSingleShot(true);
   changeDelay.setSingleShot(true);
@@ -351,8 +354,12 @@ ThumbnailCache::ThumbnailCache(QObject *parent)
   // The decoders on the graphics card hold up to a few GiB of its memory.
   gpuIdle.setSingleShot(true);
   gpuIdle.setInterval(15000);
+  patienceDelay.setSingleShot(true);
+  connect(&patienceDelay, &QTimer::timeout, this, &ThumbnailCache::pump);
+  retryDelay.setSingleShot(true);
+  connect(&retryDelay, &QTimer::timeout, this, &ThumbnailCache::notify);
   connect(&gpuIdle, &QTimer::timeout, this, [this] {
-    if (running.isEmpty())
+    if (!working(false) && !working(true))
       QThreadPool::globalInstance()->start([] { NvjpegBackend::trim(); });
   });
   connect(&pumpDelay, &QTimer::timeout, this, &ThumbnailCache::pump);
@@ -378,11 +385,20 @@ void ThumbnailCache::clearRequests(bool cancelRunning, bool keepVideos) {
   queued.clear();
   for (auto it = running.begin(); it != running.end(); ++it) {
     queued.insert(it.key());
-    if (cancelRunning && !(keepVideos && runningVideoKeys.contains(it.key())))
-      it.value()->store(true);
+    if (!cancelRunning || (keepVideos && it->video) || it->token->load())
+      continue;
+    it->token->store(true);
+    it->patience.setRemainingTime(patience);
+    patienceDelay.start(patience + 20);
   }
 }
 void ThumbnailCache::discardRequests() { clearRequests(false); }
+void ThumbnailCache::startOver() {
+  clearRequests(true);
+  failed.clear();
+  retryDelay.stop();
+  notify(); // the same folder again: what is shown asks once more
+}
 // Freeing gigabytes takes a while (about 50 ms each), so the pixels that no
 // longer fit are freed on another thread.
 void ThumbnailCache::limitCache(qint64 maxKiB) {
@@ -466,9 +482,17 @@ QImage ThumbnailCache::request(const QString &absolutePath, qint64 size,
   // Each lane has its own limit: videos waiting for a slow or hanging tool
   // never take the places of photos.
   auto &lane = video ? videoQueue : queue;
-  if (!active || paused || failed.contains(key) || queued.contains(key) ||
-      lane.size() >= 192 || (video && !VideoSource::available()))
+  if (!active || paused || queued.contains(key) || lane.size() >= 192 ||
+      (video && !VideoSource::available()))
     return ready;
+  if (const auto *failure = failed.object(key);
+      failure && !failure->until.hasExpired()) {
+    // Still on screen: `changed` makes it ask again when the rest is over.
+    const int left = int(failure->until.remainingTime()) + 1;
+    if (!retryDelay.isActive() || retryDelay.remainingTime() > left)
+      retryDelay.start(left);
+    return ready;
+  }
   lane.enqueue({key, absolutePath, 512, !hit, video, generation});
   queued.insert(key);
   if (!pumpDelay.isActive())
@@ -495,14 +519,26 @@ int ThumbnailSlot::refresh(ThumbnailCache &cache, const QString &absolutePath,
   complete = done && !image.isNull();
   return change;
 }
+// The jobs that take up a worker. A cancelled job ends within milliseconds,
+// unless it is inside a read that its disk does not answer: that can last for
+// minutes and cannot be interrupted. Such jobs leave their places to others
+// (a healthy disk must not wait for a broken one), but only a few of them:
+// each keeps a thread and what it has read so far.
+int ThumbnailCache::working(bool video) const {
+  int count = 0, stuck = 0;
+  for (const auto &run : running)
+    if (run.video == video)
+      ++(run.patience.hasExpired() ? stuck : count);
+  return count + std::max(0, stuck - (memoryLow ? 1 : spareWorkers));
+}
 void ThumbnailCache::pump() {
   while (active && !paused) {
     bool started = false;
-    if (int(running.size()) - runningVideos < workers && !queue.isEmpty()) {
+    if (!queue.isEmpty() && working(false) < workers) {
       start(queue.dequeue());
       started = true;
     }
-    if (runningVideos < videoWorkers && !videoQueue.isEmpty()) {
+    if (!videoQueue.isEmpty() && working(true) < videoWorkers) {
       start(videoQueue.dequeue());
       started = true;
     }
@@ -514,11 +550,7 @@ void ThumbnailCache::start(const Job &job) {
   const auto disk = diskDirectory;
   auto token = std::make_shared<std::atomic_bool>(false);
   auto watcher = new QFutureWatcher<ThumbResult>(this);
-  running.insert(job.key, token);
-  if (job.video) {
-    ++runningVideos;
-    runningVideoKeys.insert(job.key);
-  }
+  running.insert(job.key, {token, job.video});
   connect(
       watcher, &QFutureWatcher<ThumbResult>::finished, this,
       [this, watcher, job, key = job.key] {
@@ -526,14 +558,11 @@ void ThumbnailCache::start(const Job &job) {
         if (result.decoded)
           ++sourceReads;
         running.remove(key);
-        if (job.video) {
-          --runningVideos;
-          runningVideoKeys.remove(key);
-        }
         queued.remove(key);
         watcher->deleteLater();
         gpuIdle.start(); // counts from the last thumbnail
         if (!result.cancelled && !result.image.isNull()) {
+          failed.remove(key);
           if (result.needsFull)
             ++previews;
           // A video is finished after its single pass.
@@ -545,8 +574,12 @@ void ThumbnailCache::start(const Job &job) {
                   1));
           if (result.diskHit)
             ++hits;
-        } else if (!result.cancelled && !result.needsFull)
-          failed.insert(key, new bool(true));
+        } else if (!result.cancelled && !result.needsFull) {
+          const auto *before = failed.object(key);
+          const int rest = before ? std::min(before->restMs * 2, 3600000)
+                                  : retryAfter;
+          failed.insert(key, new Failure{rest, QDeadlineTimer(rest)});
+        }
         if (result.needsFull && !result.cancelled && active && !paused &&
             job.generation == generation) {
           auto detailed = job;

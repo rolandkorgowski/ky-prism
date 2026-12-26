@@ -54,4 +54,12 @@ Answer isFile(const QString &path, int waitMs) {
 Answer isDir(const QString &path, int waitMs) {
   return ask([path] { return QFileInfo(path).isDir(); }, waitMs);
 }
+Answer isTaken(const QString &path, int waitMs) {
+  return ask(
+      [path] {
+        const QFileInfo info(path);
+        return info.exists() || info.isSymLink();
+      },
+      waitMs);
+}
 } // namespace PathProbe

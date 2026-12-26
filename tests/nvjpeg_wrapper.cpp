@@ -105,6 +105,18 @@ static void photographs(const QString &directory) {
             !third.tile(0, 1, 1).image.isNull(),
         "failed card did not leave the photo to the processor");
   qunsetenv("PRISM_FAKE_NVJPEG_FAIL");
+  // Giving memory back takes a while; the card stays ready meanwhile.
+  qputenv("PRISM_FAKE_NVJPEG_SLOW_TRIM", "1");
+  std::thread trimming([] { NvjpegBackend::trim(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  Document fourth;
+  const bool shown = open(fourth).size() == first.size();
+  const auto photos = NvjpegBackend::photos();
+  const auto text = NvjpegBackend::diagnostic();
+  trimming.join();
+  qunsetenv("PRISM_FAKE_NVJPEG_SLOW_TRIM");
+  check(shown && photos == 3, "a busy card was taken for one not started");
+  check(!text.contains("initialization"), "diagnostics of a busy card");
   qunsetenv("PRISM_MEMINFO");
 }
 int main(int argc, char **argv) {

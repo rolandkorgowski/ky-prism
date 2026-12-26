@@ -18,7 +18,6 @@
 #include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
-#include <QStorageInfo>
 #include <QThreadPool>
 #include <QTimer>
 #include <QtConcurrent>
@@ -402,7 +401,8 @@ GtkFileDialog *systemDialog(const QString &title, const QString &folder) {
   auto *dialog = gtk_file_dialog_new();
   gtk_file_dialog_set_title(dialog, Gx::u8(Ui::tr(title)).constData());
   gtk_file_dialog_set_modal(dialog, TRUE);
-  if (!folder.isEmpty() && QFileInfo(folder).isDir()) {
+  if (!folder.isEmpty() &&
+      PathProbe::isDir(folder) == PathProbe::Answer::Yes) {
     g_autoptr(GFile) initial =
         g_file_new_for_path(QFile::encodeName(folder).constData());
     gtk_file_dialog_set_initial_folder(dialog, initial);
@@ -456,13 +456,13 @@ struct Chooser : QObject {
   }
   void refresh() {
     bool isDir = false;
-    const auto selected = pane->selectedPath(&isDir);
+    qint64 size = 0, modified = 0;
+    const auto selected = pane->selectedPath(&isDir, &size, &modified);
     gtk_widget_set_sensitive(accept, !selected.isEmpty());
     QString text = "Zaznacz zdjęcie, aby zobaczyć podgląd";
     g_clear_object(&texture);
     if (!selected.isEmpty() && !isDir) {
-      const QFileInfo file(selected);
-      const auto image = cache.request(file, 512);
+      const auto image = cache.request(selected, size, modified);
       if (!image.isNull()) {
         const QImage rgba = image.format() == QImage::Format_RGBA8888
                                 ? image
@@ -476,7 +476,7 @@ struct Chooser : QObject {
                                          gsize(keep->bytesPerLine()));
         g_bytes_unref(bytes);
         text.clear();
-        Ui::literal(caption, file.fileName());
+        Ui::literal(caption, QFileInfo(selected).fileName());
       } else
         text = cache.busy() ? "Ładowanie podglądu…"
                             : "Brak podglądu tego pliku";
@@ -893,7 +893,7 @@ struct BookmarksDialog::Impl {
     const auto path = selected();
     if (path.isEmpty())
       return;
-    if (!QFileInfo(path).isDir()) {
+    if (PathProbe::isDir(path) == PathProbe::Answer::No) {
       Ui::text(message, "Katalog jest niedostępny: " + path);
       return;
     }
@@ -1021,7 +1021,7 @@ struct FavoritesDialog::Impl : QObject {
     const auto e = selected();
     if (e.id.isEmpty())
       return;
-    if (!QFileInfo(e.path).isFile()) {
+    if (PathProbe::isFile(e.path) == PathProbe::Answer::No) {
       Ui::text(message,
                "Pliku nie ma w zapisanym miejscu. Użyj „Odnajdź zdjęcie”.");
       return;
@@ -1323,7 +1323,8 @@ struct FileOpsDialog::Impl : QObject {
       gtk_widget_set_sensitive(action, TRUE);
       return;
     }
-    if (QFileInfo::exists(path) || QFileInfo(path).isSymLink()) {
+    // Without an answer the copying decides: it never overwrites a file.
+    if (PathProbe::isTaken(path) == PathProbe::Answer::Yes) {
       Ui::text(message, "Cel już istnieje. Wybierz inną nazwę; istniejących "
                         "plików nie nadpisujemy.");
       return;
@@ -1498,7 +1499,8 @@ struct UsbAccess::Impl : QObject {
   GtkWindow *window = nullptr;
   QProcess process;
   QTimer timeout;
-  bool mounting = false, stopped = false;
+  enum { Listing, Mounting, Confirming } step = Listing;
+  bool stopped = false;
   QString device;
   Alive alive;
   void fail(const QString &text) {
@@ -1517,9 +1519,14 @@ struct UsbAccess::Impl : QObject {
            "udisks2.");
       return;
     }
-    mounting = true;
+    step = Mounting;
     device = row.device;
     process.start(command, {"mount", "--block-device", device});
+    timeout.start();
+  }
+  void list(bool confirm) {
+    step = confirm ? Confirming : Listing;
+    process.start("lsblk", usbListArguments());
     timeout.start();
   }
   void finished(int code) {
@@ -1531,18 +1538,24 @@ struct UsbAccess::Impl : QObject {
            QString::fromUtf8(process.readAllStandardError()).left(500));
       return;
     }
-    if (mounting) {
-      for (const auto &v : QStorageInfo::mountedVolumes())
-        if (v.isReady() && QString::fromLocal8Bit(v.device()) == device) {
+    if (step == Mounting) {
+      // Where it was mounted. The kernel's own table says so; asking every
+      // mounted disk would wait for one that does not answer.
+      list(true);
+      return;
+    }
+    const auto rows = usbEntries(process.readAllStandardOutput());
+    if (step == Confirming) {
+      for (const auto &row : rows)
+        if (row.device == device && !row.mount.isEmpty()) {
           if (q->opened)
-            q->opened(v.rootPath());
+            q->opened(row.mount);
           return;
         }
       fail("Nośnik zamontowano, ale nie potwierdzono jego ścieżki. Spróbuj "
            "ponownie.");
       return;
     }
-    const auto rows = usbEntries(process.readAllStandardOutput());
     if (rows.isEmpty()) {
       Dialogs::message(
           window, "Pendrive",
@@ -1595,7 +1608,5 @@ void UsbAccess::shutdown() {
 void UsbAccess::open() {
   if (d->stopped || d->process.state() != QProcess::NotRunning)
     return;
-  d->mounting = false;
-  d->process.start("lsblk", usbListArguments());
-  d->timeout.start();
+  d->list(false);
 }

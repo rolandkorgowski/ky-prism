@@ -9,5 +9,7 @@ namespace PathProbe {
 enum class Answer { No, Yes, Unknown }; // Unknown: the disk does not answer
 Answer isFile(const QString &path, int waitMs = 150);
 Answer isDir(const QString &path, int waitMs = 150);
+// Something has this name: a file, a folder or a link, broken or not.
+Answer isTaken(const QString &path, int waitMs = 150);
 Answer ask(std::function<bool()> question, int waitMs);
 } // namespace PathProbe

@@ -56,6 +56,11 @@ int main(int argc, char **argv) {
   check(PathProbe::isFile(dir.path()) == Answer::No, "a folder is no file");
   check(PathProbe::isFile(dir.filePath("missing")) == Answer::No,
         "a missing file is no file");
+  const QString link = dir.filePath("link");
+  check(PathProbe::isTaken(link) == Answer::No, "a free name");
+  check(QFile::link(dir.filePath("missing"), link) &&
+            PathProbe::isTaken(link) == Answer::Yes,
+        "a broken link takes its name");
   bool steady = true;
   for (int i = 0; i < 2000; ++i)
     steady = steady && PathProbe::isDir(dir.path()) == Answer::Yes;

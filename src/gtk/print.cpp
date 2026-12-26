@@ -648,11 +648,17 @@ PhotoPrint::PhotoPrint(GtkWindow *parent, const QStringList &photos,
   d->pool.setMaxThreadCount(1);
   d->loadSettings();
 }
-PhotoPrint::~PhotoPrint() {
+void PhotoPrint::retire() {
   *d->alive = false;
   d->cancelled->store(true);
-  d->pool.waitForDone();
   d->closeDialog();
+  status = {};
+  finished = {};
+}
+bool PhotoPrint::idle() const { return !d->pool.activeThreadCount(); }
+PhotoPrint::~PhotoPrint() {
+  retire();
+  d->pool.waitForDone();
   g_clear_object(&d->job);
   g_clear_object(&d->settings);
   g_clear_object(&d->pageSetup);

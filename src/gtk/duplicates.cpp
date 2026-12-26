@@ -2,6 +2,7 @@
 #include "dialogs.h"
 #include "file_ops_core.h"
 #include "icons.h"
+#include "path_probe.h"
 #include "theme.h"
 #include "thumbnail_cache.h"
 #include "ui_text.h"
@@ -1105,19 +1106,20 @@ struct DuplicatesDialog::Impl : QObject {
     gtk_widget_set_visible(GTK_WIDGET(s.window), FALSE);
     leave();
   }
-  // A cancelled thumbnail may still be inside a read on a slow disk: the
-  // hidden window waits for it, the program does not.
+  // A cancelled thumbnail or a look at the files may still be inside a read
+  // on a slow disk: the hidden window waits for it, the program does not.
+  bool resting() const { return cache.idle() && !pool.activeThreadCount(); }
   void leave() {
     Gx::later(
         [this, live = alive] {
           if (!*live || !closing)
             return;
-          if (!cache.idle())
+          if (!resting())
             leave();
           else if (q->closed)
             q->closed();
         },
-        cache.idle() ? 0 : 20);
+        resting() ? 0 : 20);
   }
   static GtkWidget *centered(std::initializer_list<GtkWidget *> widgets) {
     auto *box = Gx::vbox(10);
@@ -1307,7 +1309,8 @@ DuplicatesDialog::DuplicatesDialog(const QString &directory, GtkWindow *parent)
   d->pool.setThreadPriority(QThread::LowPriority);
   d->build(parent);
   // The library's current folder is the natural first candidate.
-  if (!directory.isEmpty() && QFileInfo(directory).isDir())
+  if (!directory.isEmpty() &&
+      PathProbe::isDir(directory) != PathProbe::Answer::No)
     d->selectRoot(directory);
   else
     d->update();

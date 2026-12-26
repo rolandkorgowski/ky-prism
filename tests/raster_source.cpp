@@ -7,6 +7,7 @@
 #include <QtEndian>
 #include <iostream>
 #include <stdexcept>
+#include <sys/stat.h>
 static void check(bool b, const char *m) {
   if (!b)
     throw std::runtime_error(m);
@@ -57,6 +58,19 @@ int main(int argc, char **argv) {
       check(vips_source_read(source.get(), bytes, sizeof bytes) < 0,
             "a cancelled source stops reading");
       vips_error_clear();
+    }
+    {
+      // Cancelled before it starts: the disk is not asked at all. A FIFO
+      // without a writer, as a disk that does not answer, would wait for ever.
+      const auto name = tmp.path() + "/disk";
+      check(::mkfifo(QFile::encodeName(name).constData(), 0600) == 0, "FIFO");
+      bool stopped = false;
+      try {
+        RasterSource source(name, std::make_shared<std::atomic_bool>(true));
+      } catch (const std::exception &) {
+        stopped = true;
+      }
+      check(stopped, "a cancelled source opened its file");
     }
     {
       // HEIC/AVIF ("ftyp"): libheif aborts the program on some failed reads,

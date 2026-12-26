@@ -1032,7 +1032,7 @@ void LibraryPane::setDirectory(const QString &absolutePath) {
   if (PathProbe::isDir(absolutePath) == PathProbe::Answer::Yes)
     d->changes.addPath(absolutePath);
   if (d->cache)
-    d->cache->discardRequests();
+    d->cache->startOver();
   d->scan();
 }
 void LibraryPane::refresh() { d->scan(); }
@@ -1082,16 +1082,22 @@ int LibraryPane::selectedFolderCount() const {
   gtk_bitset_unref(set);
   return folders;
 }
-QString LibraryPane::selectedPath(bool *isDirectory) const {
+QString LibraryPane::selectedPath(bool *isDirectory, qint64 *size,
+                                  qint64 *modifiedMs) const {
   GtkBitset *set =
       gtk_selection_model_get_selection(GTK_SELECTION_MODEL(d->selection));
   QString result;
   if (gtk_bitset_get_size(set) == 1) {
     const guint position = gtk_bitset_get_nth(set, 0);
     if (position < d->entries.size()) {
-      result = d->entries[position]->path;
+      const auto &entry = *d->entries[position];
+      result = entry.path;
       if (isDirectory)
-        *isDirectory = d->entries[position]->dir;
+        *isDirectory = entry.dir;
+      if (size)
+        *size = entry.size;
+      if (modifiedMs)
+        *modifiedMs = entry.modified;
     }
   }
   gtk_bitset_unref(set);

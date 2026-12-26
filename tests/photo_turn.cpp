@@ -3,6 +3,7 @@
 // without loss, never over a file, and never half written.
 #include "dng_fixture.h"
 #include "document.h"
+#include "exif_fixture.h"
 #include "exif_orientation.h"
 #include "photo_turn.h"
 #include "turned_copy.h"
@@ -467,6 +468,20 @@ void jpegCopies(const QString &folder, const QImage &picture) {
             check(storedOrientation(target) == 1, "the PNG is upright");
           });
   }
+  // The camera's small picture is not turned: a PNG or TIFF leaves it out.
+  put(photo, withExifThumbnail(jpeg({}), jpeg({})));
+  auto small = [](const QString &path) {
+    return VImage::new_from_file(path.toUtf8().constData())
+               .get_typeof("jpeg-thumbnail-data") != 0;
+  };
+  if (small(photo)) // needs libexif in libvips
+    for (const auto *suffix : {"png", "tif"})
+      saves(photo, suffix, Pixels, "a JPEG with a small picture", 0,
+            [&](const QString &target, int) {
+              check(!small(target), "no small picture lying on its side");
+            });
+  else
+    std::puts("SKIP: libvips does not read the small picture in EXIF");
   // Pixels turned: the orientation of the photo is applied once.
   put(photo, jpeg(jfif + segment(0xe1, exifBlock(w, 6)) + xmpSegment(one)));
   for (const auto *suffix : {"png", "tif"})
@@ -531,9 +546,13 @@ void tiffCopies(const QString &folder, const QImage &picture) {
                 if (quarters == 1) {
                   const QString again = fresh("tif");
                   TurnedCopy::write(target, again, 1, token());
-                  check(bytesOf(again).size() == copy.size() &&
+                  const auto second = bytesOf(again);
+                  check(second.size() == copy.size() &&
                             storedOrientation(again) == 3,
                         "a copy of the copy");
+                  // The field comes first now, XMP behind it.
+                  check(!notes || second.contains("tiff:Orientation='3'"),
+                        "XMP names the orientation of the second copy");
                 }
               });
       }

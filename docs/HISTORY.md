@@ -2,6 +2,54 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.23.1 — odporność na dysk, który nie odpowiada
+
+Dwanaście poprawek po przeglądzie całego kodu. Nowych funkcji nie ma.
+
+Dysk, który przestał odpowiadać (na przykład odłączany nośnik USB):
+
+- Miniatura, która raz się nie wczytała, wraca bez ponownego uruchamiania
+  programu: po zmianie folderu od razu, a bez niej po minucie. Kolejne próby
+  są coraz rzadsze (2, 4… minuty, najwyżej godzina), żeby uszkodzony plik nie
+  budził dysku bez końca.
+- Zacięty dysk nie wstrzymuje miniatur z innych dysków. Anulowane zadanie,
+  które po 2 sekundach nadal czeka na dysk, oddaje swoje miejsce następnym.
+  Takich dodatkowych wątków jest najwyżej 4 dla zdjęć i 4 dla filmów. Zmiana
+  folderu przerywa wczytywanie poprzedniego, a anulowany odczyt nie zaczyna
+  już czytać nagłówków pliku.
+- Porównanie, zakładki, ulubione, eksport, wydruk, kopiowanie i przeciąganie
+  pytają o plik najwyżej 150 ms zamiast czekać, aż dysk odpowie. Bez
+  odpowiedzi praca idzie dalej, a błąd zgłasza dopiero odczyt. Zakaz
+  nadpisywania plików jest nadal sprawdzany przy samym zapisie.
+- Zamknięcie okna druku i okna duplikatów nie czeka na dysk: resztę pracy
+  kończy tło.
+- Okno wyboru zdjęcia bierze rozmiar i datę z listy, zamiast pytać dysk przy
+  każdym zaznaczeniu.
+- Po zamontowaniu nośnika USB miejsce podaje `lsblk`. Wcześniej program pytał
+  z wątku okna wszystkie dyski po kolei.
+
+Obrócone kopie:
+
+- TIFF, który ma i pole orientacji, i opis XMP: zmieniają się oba. Wcześniej
+  XMP zostawał ze starą orientacją.
+- PNG i TIFF z obróconego JPEG-a nie zawierają już małego, nieobróconego
+  podglądu z aparatu.
+
+Drobiazgi:
+
+- Karta graficzna, która zwalnia pamięć, nie jest już uznawana za
+  nieuruchomioną, więc zdjęcie nie trafia wtedy do procesora.
+- Nieudane otwarcie pliku nie zostawia w pamięci poprzedniego zdjęcia pod
+  nową nazwą.
+- Usuwanie tysięcy zdjęć naraz nie przeszukuje listy od nowa dla każdego.
+
+Testy: zacięty dysk udaje odczyt, który czeka do końca testu
+(`tests/stall_fixture.h`); używają go `thumbnails` i `gtk_ui`. Nowe
+przypadki są też w `raster_source`, `stall`, `photo_turn` i `nvjpeg_wrapper`.
+Bez osobnego testu zostały: limit 150 ms w poszczególnych oknach, wybór
+zdjęcia bez pytania dysku, zamykanie duplikatów w trakcie sprawdzania plików
+i czas usuwania tysięcy zdjęć. Prawdziwego zaciętego dysku nie było.
+
 ## 0.23.0 — obracanie zdjęć, naprawione zdjęcia RAW
 
 - Obracanie o 90° w prawo i w lewo: klawisze `R` i `Shift+R`, dwa przyciski na
@@ -22,7 +70,7 @@ Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są
   RAW-u, dlatego nikt tego nie zauważył. Teraz `formats` i `photo_turn`
   otwierają mały plik DNG tworzony w teście.
 - Podpisy na pasku skracają się, gdy brakuje miejsca, więc mimo dwóch nowych
-  przycisków okno można zwęzić tak samo jak dotąd.
+  przycisków okno można zwęzić do 1089 pikseli.
 
 ## 0.22.1 — nowe okno wyboru nośnika USB
 

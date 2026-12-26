@@ -3,6 +3,7 @@
 #include "exif_fixture.h"
 #include "media_types.h"
 #include "prefetch.h"
+#include "stall_fixture.h"
 #include "system_memory.h"
 #include "thumbnail_cache.h"
 #include "video_source.h"
@@ -23,6 +24,116 @@ static void waitFor(const std::function<bool()> &done) {
     QThread::msleep(2);
   }
   check(done(), "thumbnail worker timeout");
+}
+static void put(const QString &path, const QByteArray &bytes,
+                const QDateTime &time) {
+  QFile file(path);
+  check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() &&
+            file.flush() && file.setFileTime(time, QFileDevice::FileModificationTime),
+        "fixture written");
+}
+// Forgets the thumbnails on the disk; only ever in the test's own folder.
+static void forget(QTemporaryDir &records) {
+  check(records.isValid() && !records.path().isEmpty() && records.remove() &&
+            QDir().mkpath(records.path()),
+        "the test's own thumbnail records");
+}
+// A disk that was away for a moment: the file is as it was before, only
+// reading it failed. `broken` and `good` have the same size.
+static void comesBack(const QString &path, const QByteArray &good,
+                      QTemporaryDir &records) {
+  const QByteArray broken(good.size(), 0);
+  const auto time = QDateTime::currentDateTime().addDays(-1);
+  put(path, broken, time);
+  {
+    ThumbnailCache cache;
+    cache.setRetryAfter(1000);
+    cache.setActive(true);
+    QImage shown;
+    const auto ask = [&] { shown = cache.request(QFileInfo(path), 128); };
+    QObject::connect(&cache, &ThumbnailCache::changed, &cache, ask);
+    ask();
+    waitFor([&] { return !cache.busy(); });
+    const auto starts = cache.taskStarts();
+    for (int i = 0; i < 20; ++i) {
+      ask();
+      QCoreApplication::processEvents();
+      QThread::msleep(2);
+    }
+    check(shown.isNull() && cache.taskStarts() == starts,
+          "a failed file is left alone for a while");
+    put(path, good, time);
+    // Nobody scrolls or clicks: `changed` alone brings it back.
+    waitFor([&] { return !shown.isNull(); });
+  }
+  put(path, broken, time);
+  forget(records);
+  ThumbnailCache cache;
+  cache.setActive(true);
+  cache.request(QFileInfo(path), 128);
+  waitFor([&] { return !cache.busy(); });
+  put(path, good, time);
+  check(cache.request(QFileInfo(path), 128).isNull() && !cache.busy(),
+        "a failed file is left alone for a minute");
+  cache.startOver();
+  cache.request(QFileInfo(path), 128);
+  waitFor([&] { return !cache.request(QFileInfo(path), 128).isNull(); });
+}
+// Photos on a disk that stopped answering: another folder, on a healthy disk,
+// still gets its thumbnails.
+static void healthyDisk(QStringList photos, QTemporaryDir &records) {
+  forget(records);
+  Stall disk;
+  ThumbnailCache cache;
+  struct Free {
+    Stall &disk;
+    ~Free() { disk.end(); } // before the cache waits for its threads
+  } atLast{disk};
+  cache.setPatience(300);
+  cache.setActive(true);
+  const int workers = cache.workerCount(), most = workers + 4;
+  const auto ready = [&](const QString &photo) {
+    return !cache.request(QFileInfo(photo), 128).isNull();
+  };
+  const auto pass = [](int ms) {
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < ms) {
+      QCoreApplication::processEvents();
+      QThread::msleep(2);
+    }
+  };
+  const auto first = photos.takeFirst(), last = photos.takeFirst();
+  int stuck = 0;
+  while (stuck < most) {
+    const int more = std::min(workers, most - stuck);
+    disk.set(true);
+    for (int i = 0; i < more; ++i)
+      check(!ready(photos.takeFirst()), "a photo of the stalled disk");
+    stuck += more;
+    waitFor([&] { return disk.set(true) == stuck; });
+    disk.set(false);
+    if (stuck == more) {
+      check(!ready(first), "nothing is loaded yet");
+      pass(50);
+      check(!ready(first) || more < workers, "every worker is busy");
+    }
+    cache.startOver(); // another folder
+    if (stuck == more)
+      waitFor([&] { return ready(first); });
+    else
+      pass(400);
+  }
+  // Their number is limited: no thread more, whatever is asked for.
+  const auto starts = cache.taskStarts();
+  check(!ready(last), "nothing is loaded yet");
+  pass(300);
+  check(!ready(last) && cache.pendingCount() == most + 1 &&
+            cache.taskStarts() == starts,
+        "threads on a disk that does not answer are limited");
+  disk.end();
+  waitFor([&] { return ready(last); });
+  waitFor([&] { return cache.idle(); });
 }
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -177,6 +288,27 @@ int main(int argc, char **argv) {
       auto hidpi = doc.open(files.first(), {}, token, {}, 4096);
       check(hidpi.preview.size() == QSize(2051, 1025),
             "HiDPI preview native detail");
+      // A file that cannot be opened leaves nothing of the photo before.
+      {
+        Document lost;
+        lost.open(files.first(), {}, token, {}, 256);
+        check(!lost.tile(0, 0, 0).image.isNull(), "tile of an open photo");
+        for (int part = 0; part < 2; ++part) {
+          bool refused = false;
+          try {
+            if (part)
+              lost.tile(0, 0, 0);
+            else
+              lost.open(tmp.path() + "/nie-ma.jpg", {}, token, {}, 256);
+          } catch (const std::exception &) {
+            refused = true;
+          }
+          check(refused, part ? "the old photo under a new name"
+                              : "a missing file opened");
+        }
+      }
+      comesBack(tmp.path() + "/wraca.jpg", encoded, isolatedCache);
+      healthyDisk(files.mid(5, 12), isolatedCache);
       Document another;
       int callbacks = 0;
       another.open(

@@ -31,8 +31,10 @@ public:
   void refresh();
   QStringList selectedFiles() const;
   int selectedFolderCount() const;
-  // Single selected entry (file or directory); empty otherwise.
-  QString selectedPath(bool *isDirectory = nullptr) const;
+  // Single selected entry (file or directory); empty otherwise. Its size and
+  // modification time are those of the listing: the disk is not asked.
+  QString selectedPath(bool *isDirectory = nullptr, qint64 *size = nullptr,
+                       qint64 *modifiedMs = nullptr) const;
   void select(const QString &path);
   // Hands the keyboard to the visible view: to the first selected entry,
   // else to the view's own cursor, else to the first entry.

@@ -337,20 +337,19 @@ Info Document::open(const QString &path, const QString &profile,
     fail("Anulowano");
   if (profile.size() > 8192 || profile.contains(QChar::Null))
     fail("Nieprawidłowa ścieżka profilu ICC.");
-  cancellation = cancel;
   QFileInfo fi(path);
-  jpeg = fi.suffix().compare("jpg", Qt::CaseInsensitive) == 0 ||
-         fi.suffix().compare("jpeg", Qt::CaseInsensitive) == 0;
-  identity = QString::fromLatin1(
+  const auto opening = QString::fromLatin1(
       QCryptographicHash::hash(
           (path + QString::number(fi.size()) +
            QString::number(fi.lastModified().toMSecsSinceEpoch()) + profile)
               .toUtf8(),
           QCryptographicHash::Sha256)
           .toHex());
-  if (!fi.isFile() || !fi.isReadable())
+  if (!fi.isFile() || !fi.isReadable()) {
+    clear(); // as after every other failure: no photo is open
     fail("Nie można odczytać pliku.");
-  const auto previewKey = identity + "/" + QString::number(previewEdge);
+  }
+  const auto previewKey = opening + "/" + QString::number(previewEdge);
   auto neededEdge = [&](QSize source) {
     if (viewportPixels.isEmpty() || source.isEmpty())
       return previewEdge;
@@ -380,6 +379,11 @@ Info Document::open(const QString &path, const QString &profile,
   unread.reset();
   materializedBytes = 0;
   original = VImage();
+  // Only now, with nothing left of the photo before, the new one's name.
+  identity = opening;
+  cancellation = cancel;
+  jpeg = fi.suffix().compare("jpg", Qt::CaseInsensitive) == 0 ||
+         fi.suffix().compare("jpeg", Qt::CaseInsensitive) == 0;
   const QSet<QString> rawExt = {"raw", "cr2", "cr3", "nef", "nrw", "arw",
                                 "dng", "raf", "rw2", "orf", "pef", "srw",
                                 "3fr", "fff", "iiq", "kdc", "mos"};
