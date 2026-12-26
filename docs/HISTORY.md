@@ -2,6 +2,19 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.23.2 — zacięty dysk nie wstrzymuje innych folderów
+
+- Gdy dysk przestał odpowiadać w trakcie wczytywania listy plików, inny folder
+  nie pokazywał zawartości, dopóki tamten odczyt się nie skończył. Tak samo
+  czekały strzałki ←/→ i podpis z wolnym miejscem. Teraz nowy folder dostaje
+  własny wątek i otwiera się od razu.
+- O ten sam zacięty folder program nie pyta drugi raz, tylko czeka na pierwszą
+  odpowiedź. Folderów czekających naraz może być najwyżej pięć, osobno dla
+  listy, strzałek i wolnego miejsca; przy większej liczbie następne czekają.
+- Wspólny kod dla wszystkich trzech: `src/folder_job.h`. Testy: `stall`
+  (kolejność odpowiedzi, limit wątków, powrót dysku) i `gtk_ui` (prawdziwe
+  okno, w którym otwarcie jednego folderu czeka do końca próby).
+
 ## 0.23.1 — odporność na dysk, który nie odpowiada
 
 Dwanaście poprawek po przeglądzie całego kodu. Nowych funkcji nie ma.

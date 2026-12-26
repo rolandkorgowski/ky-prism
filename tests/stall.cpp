@@ -3,6 +3,7 @@
 // in for the disk: open() on it waits for ever, as a read on a stalled one.
 // Also the signal for letting go of memory, on given /proc/meminfo texts.
 #include "exit_deadline.h"
+#include "folder_job.h"
 #include "path_probe.h"
 #include "system_memory.h"
 #include <QCoreApplication>
@@ -11,6 +12,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QThreadPool>
+#include <atomic>
 #include <cstdio>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -18,11 +20,90 @@
 
 namespace {
 int failures = 0;
+bool blocks(const QByteArray &fifo);
 void check(bool ok, const char *what) {
   if (!ok) {
     std::fprintf(stderr, "FAIL: %s\n", what);
     ++failures;
   }
+}
+// Folders are listed one after another; those named "zaciety…" are on a disk
+// that does not answer until somebody writes to the FIFO.
+void folders(const QByteArray &fifo) {
+  FolderJob<QString> job;
+  std::atomic_int inside{0}, entered{0};
+  QStringList answers;
+  job.answered = [&](const QString &folder, const QString &text) {
+    check(folder == text, "the answer belongs to its folder");
+    answers.append(text);
+  };
+  const auto ask = [&](const QString &folder) {
+    job.ask(folder, [&](const QString &about, const std::atomic_bool &) {
+      if (about.startsWith("zaciety")) {
+        ++entered;
+        ++inside;
+        blocks(fifo);
+        --inside;
+      }
+      return about;
+    });
+  };
+  const auto until = [](const std::function<bool()> &done, int ms = 5000) {
+    QElapsedTimer clock;
+    clock.start();
+    while (!done() && clock.elapsed() < ms) {
+      QCoreApplication::processEvents();
+      ::usleep(1000);
+    }
+    return done();
+  };
+  ask("a");
+  check(job.asking() && until([&] { return !job.asking(); }) &&
+            answers == QStringList{"a"},
+        "a healthy folder is listed");
+  ask("b");
+  ask("c");
+  check(until([&] { return !job.asking(); }) && answers.last() == "c" &&
+            !answers.contains("b"),
+        "only the newest folder is answered");
+  ask("zaciety");
+  check(until([&] { return inside == 1; }), "a listing waits for its disk");
+  ask("d");
+  check(until([&] { return !job.asking(); }) && answers.last() == "d" &&
+            inside == 1,
+        "another folder does not wait for it");
+  // Back to the stuck folder, twice: no second thread waits for that disk.
+  ask("zaciety");
+  ask("zaciety");
+  check(!until([&] { return entered > 1 || !job.asking(); }, 200),
+        "a stuck folder is not asked about twice");
+  ask("e");
+  check(until([&] { return !job.asking(); }) && answers.last() == "e",
+        "and the others still open");
+  // Five stuck folders take every thread; none is started beyond that.
+  for (int i = 2; i < 8; ++i) {
+    ask(QString("zaciety%1").arg(i));
+    until([&] { return inside == std::min(i, 5); }, 1000);
+  }
+  check(!until([&] { return inside > 5; }, 100) && inside == 5 && !job.idle(),
+        "the number of stuck threads is limited");
+  ask("f");
+  check(!until([&] { return !job.asking(); }, 100), "then folders wait");
+  // The disk is back.
+  const int writer = ::open(fifo.constData(), O_RDWR | O_CLOEXEC);
+  check(until([&] { return !job.asking(); }) && answers.last() == "f",
+        "folders open again with the disk");
+  ask("zaciety");
+  check(until([&] { return !job.asking(); }) && answers.last() == "zaciety",
+        "and so does the stuck one");
+  check(until([&] { return job.idle(); }), "every thread is free again");
+  ask("g");
+  job.stop();
+  const auto before = answers;
+  ask("h");
+  until([] { return false; }, 50);
+  check(answers == before && !job.asking(), "nothing comes after the end");
+  ::close(writer);
 }
 bool blocks(const QByteArray &fifo) {
   const int fd = ::open(fifo.constData(), O_RDONLY | O_CLOEXEC);
@@ -88,6 +169,8 @@ int main(int argc, char **argv) {
   }
   check(back, "answers come back with the disk");
   ::close(writer);
+
+  folders(fifo);
 
   QProcess child;
   const QString mark = dir.filePath("mark");

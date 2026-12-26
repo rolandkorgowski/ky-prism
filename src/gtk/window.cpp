@@ -5,6 +5,7 @@
 #include "document.h"
 #include "favorites.h"
 #include "file_ops_core.h"
+#include "folder_job.h"
 #include "icons.h"
 #include "language.h"
 #include "library_pane.h"
@@ -208,16 +209,15 @@ struct PrismWindow::Impl : QObject {
   QMap<QString, Gx::Callback> actionMap;
 
   bool leftLoading = false, rightLoading = false, switchingTab = false,
-       isShuttingDown = false, storageInFlight = false, scanInFlight = false,
+       isShuttingDown = false,
        restoreMaximized = false, heartIsSelected = false, syncingUi = false,
        languageTarget = false, languageCommitted = true;
   double heartPulse = -1;
   int activeTabIndex = 0, sortColumn = 0;
   QString path, profile, comparedPath, leftMetadata, rightMetadata,
       storageDirectory, scanDirectory, prefetchSignature;
-  // Folder whose files `siblings` lists (the last finished scan), and the one
-  // being scanned now.
-  QString siblingsDirectory, scanningDirectory;
+  // Folder whose files `siblings` lists (the last finished scan).
+  QString siblingsDirectory;
   QStringList siblings;
   // ←/→ pressed while the folder is still being listed, or on a photo the
   // list does not know yet (added after the listing): the step waits for
@@ -227,7 +227,7 @@ struct PrismWindow::Impl : QObject {
   QString pendingStepFrom, relisted;
   QList<TabState> tabStates;
   BrowserHistory history;
-  QThreadPool storagePool, scanPool, clipboardPool, exportPool;
+  QThreadPool clipboardPool, exportPool;
   QFutureWatcher<ClipboardImage> clipboardWatcher;
   QFutureWatcher<FileResult> exportWatcher;
   std::shared_ptr<std::atomic_bool> clipboardCancel =
@@ -256,10 +256,8 @@ struct PrismWindow::Impl : QObject {
   QDeadlineTimer trashNoticeUntil;
   int trashFolders = 0, trashBlocked = 0;
   bool trashAsking = false;
-  std::shared_ptr<std::atomic_bool> scanCancelled =
-      std::make_shared<std::atomic_bool>(false);
-  QFutureWatcher<QString> storageWatcher;
-  QFutureWatcher<QStringList> scan;
+  FolderJob<QString> storage; // the text with the free space
+  FolderJob<QStringList> scan; // the photos and videos, in the order of ←/→
   QTimer storageTimer, prefetchDelay, maximizeTimeout, opacitySave,
       memoryTimer;
   bool memoryLow = false;
@@ -741,12 +739,12 @@ struct PrismWindow::Impl : QObject {
         return;
       pendingStep = delta;
       pendingStepFrom = current;
-      if (!scanInFlight && relisted != current) {
+      if (!scan.asking() && relisted != current) {
         relisted = current;
         scanDirectory.clear();
         scanSiblings();
       }
-      if (!scanInFlight)
+      if (!scan.asking())
         pendingStep = 0;
       return;
     }
@@ -952,45 +950,43 @@ struct PrismWindow::Impl : QObject {
 
   // -------------------------------------------------- background work ---
   void updateStorage() {
-    if (isShuttingDown || !diskSpace || storageInFlight)
+    if (isShuttingDown || !diskSpace)
       return;
-    const auto dir = history.current();
-    storageDirectory = dir;
-    storageInFlight = true;
-    storageWatcher.setFuture(QtConcurrent::run(&storagePool, [dir] {
-      QStorageInfo storage(dir);
-      if (!storage.isValid() || !storage.isReady())
+    const auto current = history.current();
+    if (storage.asking() && storageDirectory == current)
+      return;
+    storageDirectory = current;
+    storage.ask(current, [](const QString &dir, const std::atomic_bool &) {
+      const QStorageInfo disk(dir);
+      if (!disk.isValid() || !disk.isReady())
         return QString("Dysk: niedostępny");
       return QString("Wolne: %1 GiB / %2 GiB")
-          .arg(storage.bytesAvailable() / 1073741824.0, 0, 'f', 1)
-          .arg(storage.bytesTotal() / 1073741824.0, 0, 'f', 1);
-    }));
+          .arg(disk.bytesAvailable() / 1073741824.0, 0, 'f', 1)
+          .arg(disk.bytesTotal() / 1073741824.0, 0, 'f', 1);
+    });
   }
   void scanSiblings() {
     if (isShuttingDown || activePhoto().isEmpty())
       return;
-    const QString dir = QFileInfo(activePhoto()).absolutePath();
-    if (scanInFlight || dir == scanDirectory)
+    const QString folder = QFileInfo(activePhoto()).absolutePath();
+    if (folder == scanDirectory)
       return;
-    scanDirectory = dir;
-    scanningDirectory = dir;
+    scanDirectory = folder;
     siblings.clear();
-    scanInFlight = true;
-    const auto cancelled = scanCancelled;
-    scan.setFuture(QtConcurrent::run(&scanPool, [dir, cancelled] {
+    scan.ask(folder, [](const QString &dir, const std::atomic_bool &cancelled) {
       QStringList list;
       QDirIterator it(dir, QDir::Files | QDir::Readable);
       const auto &supported = MediaTypes::mediaPattern();
       int entries = 0;
-      while (!cancelled->load() && it.hasNext() && entries++ < 50000) {
+      while (!cancelled.load() && it.hasNext() && entries++ < 50000) {
         const QString p = it.next();
         if (supported.match(p).hasMatch())
           list.append(p);
       }
-      if (!cancelled->load())
+      if (!cancelled.load())
         list.sort(Qt::CaseInsensitive);
       return list;
-    }));
+    });
   }
   void prefetchNeighbors() {
     if (isShuttingDown || !visibleNow() || path.isEmpty() || leftLoading ||
@@ -2530,10 +2526,6 @@ struct PrismWindow::Impl : QObject {
     setHeart(false);
     favorites->reload();
 
-    storagePool.setMaxThreadCount(1);
-    storagePool.setThreadPriority(QThread::LowPriority);
-    scanPool.setMaxThreadCount(1);
-    scanPool.setThreadPriority(QThread::LowPriority);
     clipboardPool.setMaxThreadCount(1);
     exportPool.setMaxThreadCount(1);
     dropPool.setMaxThreadCount(1);
@@ -2550,14 +2542,12 @@ struct PrismWindow::Impl : QObject {
                      [this] { clipboardReady(); });
     QObject::connect(&exportWatcher, &QFutureWatcher<FileResult>::finished,
                      this, [this] { exportFinished(); });
-    QObject::connect(&storageWatcher, &QFutureWatcher<QString>::finished, this,
-                     [this] {
-                       storageInFlight = false;
-                       if (storageDirectory == history.current())
-                         Ui::text(diskSpace, storageWatcher.result());
-                       else
-                         updateStorage();
-                     });
+    storage.answered = [this](const QString &folder, const QString &text) {
+      if (folder == history.current())
+        Ui::text(diskSpace, text);
+      else
+        updateStorage();
+    };
     memoryTimer.setInterval(2000);
     QObject::connect(&memoryTimer, &QTimer::timeout, this,
                      [this] { checkMemory(); });
@@ -2670,28 +2660,24 @@ struct PrismWindow::Impl : QObject {
                   .arg(NvjpegBackend::photos())
                   .arg(NvjpegBackend::diagnostic()));
     });
-    QObject::connect(&scan, &QFutureWatcher<QStringList>::finished, this,
-                     [this] {
-                       if (isShuttingDown)
-                         return;
-                       scanInFlight = false;
-                       siblings = scan.result();
-                       siblingsDirectory = scanningDirectory;
-                       prefetchDelay.start();
-                       if (!activePhoto().isEmpty() &&
-                           QFileInfo(activePhoto()).absolutePath() !=
-                               scanDirectory)
-                         scanSiblings();
-                       if (scanInFlight)
-                         return;
-                       // A step pressed during the listing, for the photo
-                       // still shown.
-                       const int step = pendingStep;
-                       pendingStep = 0;
-                       if (step && pendingStepFrom == activePhoto() &&
-                           siblings.contains(activePhoto()))
-                         navigate(step);
-                     });
+    scan.answered = [this](const QString &folder, const QStringList &files) {
+      if (isShuttingDown)
+        return;
+      siblings = files;
+      siblingsDirectory = folder;
+      prefetchDelay.start();
+      if (!activePhoto().isEmpty() &&
+          QFileInfo(activePhoto()).absolutePath() != scanDirectory)
+        scanSiblings();
+      if (scan.asking())
+        return;
+      // A step pressed during the listing, for the photo still shown.
+      const int step = pendingStep;
+      pendingStep = 0;
+      if (step && pendingStepFrom == activePhoto() &&
+          siblings.contains(activePhoto()))
+        navigate(step);
+    };
   }
   void build() {
     window = GTK_WINDOW(gtk_window_new());
@@ -3482,8 +3468,7 @@ struct PrismWindow::Impl : QObject {
     isShuttingDown = true;
     // Cancel every producer BEFORE any destructor waits for a worker. No
     // completion callback may restart scans/prefetch while another pool drains.
-    scanCancelled->store(true);
-    scan.disconnect(this);
+    scan.stop();
     clipboardCancel->store(true);
     clipboardWatcher.disconnect(this);
     exportCancel->store(true);
@@ -3506,7 +3491,7 @@ struct PrismWindow::Impl : QObject {
       gtk_popover_popdown(GTK_POPOVER(libraryMenu));
     storageTimer.stop();
     memoryTimer.stop();
-    storageWatcher.disconnect(this);
+    storage.stop();
     opacitySave.stop();
     if (libraryPane)
       libraryPane->stop();
@@ -3565,8 +3550,8 @@ PrismWindow::~PrismWindow() {
   delete d->thumbnails;
   d->thumbnails = nullptr;
   d->maximizeProcess.waitForFinished(500);
-  d->storagePool.waitForDone();
-  d->scanPool.waitForDone();
+  d->storage.wait();
+  d->scan.wait();
   d->clipboardPool.waitForDone();
   d->exportPool.waitForDone();
   d->dropPool.waitForDone();

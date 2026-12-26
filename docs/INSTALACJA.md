@@ -196,8 +196,8 @@ W każdej paczce są `KOPIA.txt` (co zawiera, z jakiego systemu) i
 Na docelowym komputerze lub koncie:
 
 ```sh
-tar xzf ky-prism-0.23.1-przeniesienie.tar.gz
-cd ky-prism-0.23.1
+tar xzf ky-prism-0.23.2-przeniesienie.tar.gz
+cd ky-prism-0.23.2
 ./run.sh
 ```
 

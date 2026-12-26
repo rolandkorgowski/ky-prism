@@ -1,4 +1,5 @@
 #include "library_pane.h"
+#include "folder_job.h"
 #include "icons.h"
 #include "language.h"
 #include "media_types.h"
@@ -15,12 +16,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
-#include <QFutureWatcher>
 #include <QLocale>
 #include <QSet>
-#include <QThreadPool>
 #include <QTimer>
-#include <QtConcurrent>
 #include <algorithm>
 #include <atomic>
 #include <unordered_set>
@@ -37,11 +35,7 @@ struct Entry {
       : name(std::move(n)), path(std::move(p)), dir(d), size(s), modified(m),
         born(b), key(std::move(k)) {}
 };
-struct ScanResult {
-  quint64 generation = 0;
-  QString directory;
-  std::vector<std::shared_ptr<Entry>> entries;
-};
+using Listing = std::vector<std::shared_ptr<Entry>>;
 // Natural order ("IMG_2" before "IMG_10") whatever the locale. Qt's collator
 // ignores numeric mode in the C locale (the BSD default when LANG is not
 // set); then every run of digits is zero-padded before collation.
@@ -122,8 +116,7 @@ struct RowIcon {
 struct LibraryPane::Impl : QObject {
   LibraryPane *q;
   ThumbnailCache *cache;
-  bool photosOnly, stopped = false, scanInFlight = false, rescanQueued = false,
-       dragged = false;
+  bool photosOnly, stopped = false, dragged = false;
   GtkWidget *dropRow = nullptr; // folder highlighted as the drop target
   GtkWidget *stack = nullptr, *listScroll = nullptr, *gridScroll = nullptr,
             *columnView = nullptr, *gridView = nullptr;
@@ -134,12 +127,8 @@ struct LibraryPane::Impl : QObject {
   QString directory;
   int sortColumn = 0;
   bool descending = false;
-  quint64 generation = 0;
-  std::vector<std::shared_ptr<Entry>> entries;
-  std::shared_ptr<std::atomic_bool> cancel =
-      std::make_shared<std::atomic_bool>(false);
-  QThreadPool pool;
-  QFutureWatcher<ScanResult> watcher;
+  Listing entries;
+  FolderJob<Listing> listing;
   QFileSystemWatcher changes;
   QTimer rescanDelay, rebindDelay, columnsDelay;
   QString pendingSelect;
@@ -203,36 +192,23 @@ struct LibraryPane::Impl : QObject {
   void scan() {
     if (stopped || directory.isEmpty())
       return;
-    if (scanInFlight) {
-      cancel->store(true);
-      rescanQueued = true;
-      return;
-    }
-    rescanQueued = false;
-    cancel = std::make_shared<std::atomic_bool>(false);
-    auto token = cancel;
-    const auto dir = directory;
-    const bool photos = photosOnly;
-    const quint64 gen = generation;
-    scanInFlight = true;
-    watcher.setFuture(QtConcurrent::run(&pool, [dir, token, photos, gen] {
-      ScanResult result;
-      result.generation = gen;
-      result.directory = dir;
+    listing.ask(directory, [photos = photosOnly](const QString &dir,
+                                                 const std::atomic_bool &cancelled) {
+      Listing result;
       QCollator collator;
       collator.setNumericMode(true);
       collator.setCaseSensitivity(Qt::CaseInsensitive);
       const bool pad = collator.compare(QStringLiteral("2"), QStringLiteral("10")) > 0;
       QDirIterator it(dir, QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
       int count = 0;
-      while (it.hasNext() && !token->load() && count < 50000) {
+      while (it.hasNext() && !cancelled.load() && count < 50000) {
         it.next();
         const auto info = it.fileInfo();
         const bool isDir = info.isDir();
         if (!isDir && photos && !MediaTypes::isMedia(info.fileName()))
           continue;
         const auto birth = info.birthTime();
-        result.entries.push_back(std::make_shared<Entry>(
+        result.push_back(std::make_shared<Entry>(
             info.fileName(), info.absoluteFilePath(), isDir,
             isDir ? 0 : info.size(), info.lastModified().toMSecsSinceEpoch(),
             birth.isValid() ? birth.toMSecsSinceEpoch() : -1,
@@ -240,10 +216,9 @@ struct LibraryPane::Impl : QObject {
         ++count;
       }
       return result;
-    }));
+    });
   }
-  static bool sameListing(const std::vector<std::shared_ptr<Entry>> &a,
-                          const std::vector<std::shared_ptr<Entry>> &b) {
+  static bool sameListing(const Listing &a, const Listing &b) {
     if (a.size() != b.size())
       return false;
     QHash<QString, const Entry *> index;
@@ -258,22 +233,15 @@ struct LibraryPane::Impl : QObject {
     }
     return true;
   }
-  void finishScan() {
-    scanInFlight = false;
-    if (stopped)
+  void listed(const QString &folder, Listing result) {
+    if (stopped || folder != directory)
       return;
-    auto result = watcher.result();
-    if (rescanQueued || cancel->load() || result.generation != generation ||
-        result.directory != directory) {
-      scan();
-      return;
-    }
     if (changes.directories().isEmpty() &&
         PathProbe::isDir(directory) == PathProbe::Answer::Yes)
       changes.addPath(directory);
-    if (!sameListing(entries, result.entries)) {
+    if (!sameListing(entries, result)) {
       const auto keep = selectedPaths();
-      entries = std::move(result.entries);
+      entries = std::move(result);
       sortEntries();
       publish(keep);
     }
@@ -944,10 +912,9 @@ struct LibraryPane::Impl : QObject {
 LibraryPane::LibraryPane(ThumbnailCache *thumbnails, bool photosOnly)
     : d(new Impl(this, thumbnails, photosOnly)) {
   auto *impl = d.get();
-  d->pool.setMaxThreadCount(1);
-  d->pool.setThreadPriority(QThread::LowPriority);
-  QObject::connect(&d->watcher, &QFutureWatcher<ScanResult>::finished, impl,
-                   [impl] { impl->finishScan(); });
+  d->listing.answered = [impl](const QString &folder, Listing result) {
+    impl->listed(folder, std::move(result));
+  };
   d->rescanDelay.setSingleShot(true);
   d->rescanDelay.setInterval(350);
   QObject::connect(&d->rescanDelay, &QTimer::timeout, impl,
@@ -974,7 +941,7 @@ LibraryPane::~LibraryPane() {
   *d->alive = false;
   d->clearDropFolder(); // its weak pointer lives in this object
   stop();
-  d->pool.waitForDone();
+  d->listing.wait();
   // Destroyed before its window: remove both views (and with them every
   // factory and controller that points back at this object).
   if (d->stack) {
@@ -996,11 +963,10 @@ LibraryPane::~LibraryPane() {
 }
 void LibraryPane::stop() {
   d->stopped = true;
-  d->cancel->store(true);
+  d->listing.stop();
   d->rescanDelay.stop();
   d->rebindDelay.stop();
   d->columnsDelay.stop();
-  d->watcher.disconnect(d.get());
   d->changes.disconnect(d.get());
   if (d->cache)
     QObject::disconnect(d->cache, nullptr, d.get(), nullptr);
@@ -1024,7 +990,6 @@ void LibraryPane::setDirectory(const QString &absolutePath) {
   if (!d->changes.directories().isEmpty())
     d->changes.removePaths(d->changes.directories());
   d->directory = absolutePath;
-  ++d->generation;
   d->pendingSelect.clear();
   d->entries.clear();
   d->publish({});
@@ -1038,7 +1003,7 @@ void LibraryPane::setDirectory(const QString &absolutePath) {
 void LibraryPane::refresh() { d->scan(); }
 void LibraryPane::releaseMemory() { d->textures.clear(); }
 int LibraryPane::textureKiB() const { return d->textures.totalCost(); }
-bool LibraryPane::idle() const { return !d->pool.activeThreadCount(); }
+bool LibraryPane::idle() const { return d->listing.idle(); }
 void LibraryPane::setSort(int column, bool descending) {
   if (d->sortColumn == column && d->descending == descending)
     return;
@@ -1052,7 +1017,6 @@ void LibraryPane::setPhotosOnly(bool enabled) {
   if (d->photosOnly == enabled)
     return;
   d->photosOnly = enabled;
-  ++d->generation;
   d->scan();
 }
 QStringList LibraryPane::selectedFiles() const {
@@ -1104,7 +1068,7 @@ QString LibraryPane::selectedPath(bool *isDirectory, qint64 *size,
   return result;
 }
 void LibraryPane::select(const QString &path) {
-  if (d->scanInFlight) {
+  if (d->listing.asking()) {
     d->pendingSelect = path;
     return;
   }
@@ -1160,7 +1124,7 @@ void LibraryPane::focusEntries() {
 }
 void LibraryPane::refreshThumbnails() { d->rebindThumbnails(); }
 int LibraryPane::count() const { return int(d->entries.size()); }
-bool LibraryPane::scanning() const { return d->scanInFlight; }
+bool LibraryPane::scanning() const { return d->listing.asking(); }
 QStringList LibraryPane::names() const {
   QStringList result;
   for (const auto &e : d->entries)

@@ -44,7 +44,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <dirent.h>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <sys/stat.h>
@@ -56,6 +59,44 @@
 #endif
 #include <vips/vips8>
 #include <zlib.h>
+
+namespace {
+// A folder on a disk that does not answer: opening it waits for the end.
+struct StuckFolder {
+  std::mutex mutex;
+  std::condition_variable changed;
+  QByteArray path;
+  int waiting = 0;
+  void set(const QString &folder) {
+    std::lock_guard lock(mutex);
+    path = QFile::encodeName(folder);
+    changed.notify_all();
+  }
+  int count() {
+    std::lock_guard lock(mutex);
+    return waiting;
+  }
+  void pass(const char *name) {
+    std::unique_lock lock(mutex);
+    if (path.isEmpty() || path != QByteArrayView(name))
+      return;
+    ++waiting;
+    changed.wait(lock, [this] { return path.isEmpty(); });
+    --waiting;
+  }
+};
+StuckFolder &stuckFolder() {
+  static auto *value = new StuckFolder; // other threads may outlive main()
+  return *value;
+}
+} // namespace
+// Qt lists folders with this one instead of the C library's.
+extern "C" __attribute__((visibility("default"))) DIR *opendir(const char *name) {
+  static const auto real =
+      reinterpret_cast<DIR *(*)(const char *)>(dlsym(RTLD_NEXT, "opendir"));
+  stuckFolder().pass(name);
+  return real(name);
+}
 
 namespace {
 QString shots;
@@ -1070,6 +1111,58 @@ void scenario(const QString &photos, const QString &config,
     pump(300);
   }
   window.setLibraryMode(false);
+  // One folder waits for its disk; the others open, and ←/→ work in them.
+  {
+    const QString before = window.currentPhoto(), folder = work + "/zacięty",
+                  healthy = work + "/zdrowy";
+    for (const auto &place : {folder, healthy}) {
+      QDir().mkpath(place);
+      for (const char *name : {"a.jpg", "b.jpg"})
+        solid(place + "/" + name, 640, 480, {90, 140, 60});
+    }
+    auto &disk = stuckFolder();
+    std::atomic_bool done{false};
+    std::thread watchdog;
+    struct Free {
+      std::atomic_bool &done;
+      std::thread &watchdog;
+      ~Free() {
+        done = true;
+        stuckFolder().set({});
+        watchdog.join();
+      }
+    } atLast{done, watchdog};
+    // A window that waits for the disk would wait for ever.
+    watchdog = std::thread([&] {
+      for (int i = 0; i < 1500 && !done; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      disk.set({});
+    });
+    disk.set(folder);
+    window.open(folder + "/a.jpg");
+    waitFor([&] { return disk.count() == 2; }, "both listings wait for the disk");
+    waitFor([&] { return !first->busy(); }, "the photo itself is shown");
+    check(library->scanning() && library->count() == 0, "nothing is listed yet");
+    window.open(healthy + "/a.jpg");
+    waitFor([&] { return !library->scanning() && library->count() == 2; },
+            "a healthy folder is listed meanwhile");
+    waitFor([&] { return !first->busy(); }, "its photo is shown");
+    check(keyShortcut(first->focusWidget(), GDK_KEY_Right, true),
+          "→ in the healthy folder");
+    waitFor([&] { return window.currentPhoto() == healthy + "/b.jpg"; },
+            "→ knows the healthy folder");
+    check(disk.count() == 2, "the stuck folder still waits");
+    window.browse(folder);
+    pump(100);
+    check(disk.count() == 2 && library->scanning(),
+          "no second thread waits for the same disk");
+    disk.set({});
+    waitFor([&] { return !library->scanning() && library->count() == 2; },
+            "the stuck folder is listed once its disk answers");
+    window.open(before);
+    waitFor([&] { return window.currentPhoto() == before && !first->busy(); },
+            "back at the photo before");
+  }
   // A photo removed by another program is passed over, and a graphics card
   // without free memory costs one photo at most, never the whole view.
   {
