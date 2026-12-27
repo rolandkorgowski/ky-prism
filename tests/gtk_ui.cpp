@@ -2195,6 +2195,16 @@ void scenario(const QString &photos, const QString &config,
               duplicates.messageText().startsWith("Sprawdzono 6 zdjęć i filmów"),
           "the totals are those of the disk");
     shot(content(dialogOf(gtkWindow)), "15b-duplicates-found");
+    duplicates.exportForTest(work + "/lista.txt");
+    waitFor([&] { return !duplicates.active(); }, "the list of a folder");
+    {
+      QFile list(work + "/lista.txt");
+      check(list.open(QIODevice::ReadOnly) &&
+                list.readAll().count("\n= ") == 5 &&
+                duplicates.messageText().startsWith("Zapisano listę: ") &&
+                !dialogOf(dialogOf(gtkWindow)),
+            "a folder on a disk gives a plain list");
+    }
     // The last copy of a group cannot be chosen.
     duplicates.toggleForTest(place + "/a/two.png");
     duplicates.toggleForTest(place + "/b/two.png");
@@ -3201,6 +3211,16 @@ void serverScenario(const QString &work) {
   solid(server + "/a.jpg", 640, 480, {200, 40, 30});
   solid(server + "/b.jpg", 640, 480, {30, 160, 60});
   solid(here + "/lokalny/c.jpg", 640, 480, {30, 60, 160});
+  QDir().mkpath(server + "/kopie");
+  for (const char *name : {"/kopie/a.jpg", "/kopie/a (1).jpg"})
+    check(QFile::copy(server + "/a.jpg", server + name), "a copy on the server");
+  check(!::symlink("..", QFile::encodeName(server + "/kopie/petla").constData()),
+        "a loop on the server");
+  QDir().mkpath(server + "/kopie/osobno");
+  solid(server + "/kopie/osobno/d.jpg", 640, 480, {90, 90, 10});
+  check(!::symlink("../..", QFile::encodeName(server + "/kopie/osobno/wyżej")
+                                .constData()),
+        "a link to a folder on the server");
   for (int i = 0; i < 3000; ++i) {
     QFile file(server + QString("/duzo/IMG_%1.jpg").arg(i));
     check(file.open(QIODevice::WriteOnly), "server fixture");
@@ -3239,7 +3259,7 @@ void serverScenario(const QString &work) {
   stuckFolder().set({});
   waitFor([&] { return stuckFolder().count() == 0; }, "the disk answers");
   check(pressIn(library->widget(), "Spróbuj ponownie"), "tried again");
-  listed(server, 3);
+  listed(server, 4);
   std::cout << "gtk ui: slow folder ok\n";
 
   // The window without a server.
@@ -3309,7 +3329,7 @@ void serverScenario(const QString &work) {
   servers->connectTo(place);
   login("tajne");
   const QString remote = SftpPlaces::root() + "/jan@nas.invalid" + server;
-  listed(remote, 3);
+  listed(remote, 4);
   check(!servers->visible() && !servers->connecting(), "connected");
   window.open(remote + "/a.jpg");
   waitFor([&] {
@@ -3338,11 +3358,119 @@ void serverScenario(const QString &work) {
     check(row && gtk_widget_get_height(findType(area, GTK_TYPE_SCROLLED_WINDOW)) >=
                      gtk_widget_get_height(GTK_WIDGET(row)),
           "a saved server is shown as a whole row");
+    // One line on the left and one on the right.
+    const auto edges = [&](GtkWidget *widget) {
+      graphene_rect_t r;
+      check(gtk_widget_compute_bounds(widget, area, &r), "bounds");
+      return std::pair(r.origin.x, r.origin.x + r.size.width);
+    };
+    const auto line = edges(GTK_WIDGET(row));
+    std::vector<std::pair<float, float>> fields;
+    const std::function<void(GtkWidget *)> look = [&](GtkWidget *w) {
+      if (GTK_IS_ENTRY(w))
+        fields.push_back(edges(w));
+      for (auto *c = gtk_widget_get_first_child(w); c;
+           c = gtk_widget_get_next_sibling(c))
+        look(c);
+    };
+    look(area);
+    check(fields.size() == 3, "address, port and folder");
+    check(std::abs(fields[0].first - line.first) < 0.6 &&
+              std::abs(fields[2].first - line.first) < 0.6 &&
+              std::abs(fields[1].second - line.second) < 0.6 &&
+              std::abs(fields[2].second - line.second) < 0.6,
+          qPrintable(QString("the row is as wide as the fields: %1–%2, %3–%4")
+                         .arg(line.first).arg(line.second)
+                         .arg(fields[0].first).arg(fields[1].second)));
   }
   servers->hide();
 
+  // Duplicates on the server: found without its links, listed, never deleted.
+  {
+    DuplicatesDialog duplicates(remote, gtkWindow);
+    duplicates.present();
+    auto *own = dialogOf(gtkWindow);
+    duplicates.startForTest();
+    waitFor([&] { return !duplicates.active(); }, "duplicates on the server");
+    check(duplicates.groupCount() == 1 && duplicates.rowCount() == 4 &&
+              duplicates.messageText().startsWith("Program niczego na serwerze"),
+          "three copies on the server, no loop");
+    duplicates.markSpareForTest();
+    check(duplicates.marked().size() == 2, "two spare copies");
+    pump(900);
+    shot(content(own), "48-server-duplicates");
+    QList<GtkWidget *> badges;
+    withClass(content(own), "prism-dup-badge", badges);
+    check(badges.size() == 3 && gtk_widget_get_width(badges[0]) ==
+                                    gtk_widget_get_width(badges[1]),
+          "chosen and staying copies are in line");
+    QList<GtkWidget *> trash;
+    withClass(content(own), "destructive", trash);
+    duplicates.askForTest();
+    pump(200);
+    check(trash.isEmpty() && !dialogOf(own) &&
+              duplicates.messageText().contains("tylko do odczytu"),
+          "no trash for a server");
+    duplicates.exportForTest(here + "/lista.sh");
+    waitFor([&] { return dialogOf(own) != nullptr; }, "the commands");
+    pump(300);
+    auto *commands = dialogOf(own);
+    shot(content(commands), "49-server-commands");
+    check(duplicates.messageText().contains(here + "/lista.sh") &&
+              QFileInfo(here + "/lista.sh").size() > 1000,
+          "the list is saved");
+    check(press(commands, "Zamknij"), "the commands closed");
+    waitFor([&] { return !dialogOf(own); }, "the commands gone");
+    duplicates.exportForTest(here + "/lista.sh");
+    waitFor([&] { return !duplicates.active(); }, "a second list");
+    check(duplicates.messageText().contains("już istnieje") && !dialogOf(own),
+          "never over another file");
+    check(QDir(server + "/kopie").entryList(QDir::Files).size() == 2,
+          "nothing on the server is deleted");
+    // Nothing found is not told as "only once" when links were left out.
+    duplicates.selectFolderForTest(remote + "/kopie/osobno");
+    duplicates.startForTest();
+    waitFor([&] { return !duplicates.active(); }, "a folder without copies");
+    pump(400);
+    shot(content(own), "50-server-no-duplicates");
+    QStringList told;
+    const std::function<void(GtkWidget *)> read = [&](GtkWidget *w) {
+      if (GTK_IS_LABEL(w) && gtk_widget_get_mapped(w))
+        told << QString::fromUtf8(gtk_label_get_text(GTK_LABEL(w)));
+      for (auto *c = gtk_widget_get_first_child(w); c;
+           c = gtk_widget_get_next_sibling(c))
+        read(c);
+    };
+    read(content(own));
+    check(duplicates.groupCount() == 0 &&
+              told.contains("Pominięto 1 dowiązanie.\nFoldery, do których "
+                            "prowadzą dowiązania, przeszukaj osobno."),
+          "links that were left out are told with an empty result");
+    duplicates.selectFolderForTest(remote);
+    // A search that waits for a silent server is left at once.
+    ::kill(pid(), SIGSTOP);
+    duplicates.startForTest();
+    pump(300);
+    check(duplicates.active(), "the search waits for the server");
+    QElapsedTimer left;
+    left.start();
+    check(press(own, "Anuluj") && !duplicates.active() && left.elapsed() < 500 &&
+              duplicates.canStart() &&
+              duplicates.messageText().startsWith("Przerwano"),
+          "a waiting search is left at once");
+    duplicates.selectFolderForTest(here + "/lokalny");
+    duplicates.startForTest();
+    waitFor([&] { return !duplicates.active(); }, "a local folder meanwhile");
+    check(duplicates.messageText().startsWith("Sprawdzono 1 zdjęcie"),
+          "another folder is searched meanwhile");
+    ::kill(pid(), SIGCONT);
+  }
+  std::cout << "gtk ui: duplicates on a server ok\n";
+
   // The server falls silent in the middle: the window goes on, other folders
-  // open, and the list that waits can be left.
+  // open, and the list that waits can be left. First sshfs has to forget the
+  // folders that the search has just listed.
+  pump(3200);
   ::kill(pid(), SIGSTOP);
   window.browse(remote + "/duzo");
   qint64 away = longestAway([&] { return library->waiting(); });
@@ -3386,7 +3514,7 @@ void serverScenario(const QString &work) {
   // The program ends while the server is silent.
   servers->connectTo(place);
   login("tajne");
-  listed(remote, 3);
+  listed(remote, 4);
   ::kill(pid(), SIGSTOP);
   window.browse(remote + "/duzo");
   pump(100);

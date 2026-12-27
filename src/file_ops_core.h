@@ -57,6 +57,9 @@ struct DuplicateScan {
   int files = 0;      // photographs and films looked at
   int unreadable = 0; // folders and files without access, left out
   int changed = 0;    // files that changed while they were read, left out
+  // Folders on a server only:
+  int links = 0;             // to files and folders, left out
+  bool linksUnknown = false; // sshfs here does not tell links from files
 };
 struct FileResult {
   QList<DuplicateGroup> groups;
@@ -155,7 +158,7 @@ public:
   // such a name away frees nothing.
   // Progress: (entries, -1) while listing, then (bytes, all bytes).
   static DuplicateScan
-  findDuplicates(const QString &root, const std::shared_ptr<std::atomic_bool> &,
+  findDuplicates(const QString &folder, const std::shared_ptr<std::atomic_bool> &,
                  const Progress & = {});
   static QList<DuplicateGroup>
   duplicates(const QString &root, const std::shared_ptr<std::atomic_bool> &,

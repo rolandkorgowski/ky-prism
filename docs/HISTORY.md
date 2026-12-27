@@ -2,6 +2,35 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.25.0 — duplikaty na serwerze i eksport listy
+
+- „Znajdź duplikaty” działa w folderze na serwerze SSH. W 0.24.0 wynik bywał
+  tam fałszywy: serwer pokazuje dowiązanie jak zwykły plik, więc ten sam plik
+  liczył się kilka razy, a dowiązanie do folderu wyżej tworzyło pętlę bez
+  końca. Teraz dowiązania są rozpoznawane i pomijane, a okno podaje ich
+  liczbę. Twardych dowiązań przez SFTP nie da się rozpoznać i okno to mówi.
+- Gdy połączenie zerwie się w trakcie, zamiast niepełnej listy jest komunikat.
+- Czytanych jest kilka plików naraz i z wyprzedzeniem. Pomiar na udawanym
+  łączu 200 Mb/s z opóźnieniem 30 ms, 1200 plików w 60 folderach: 20 sekund,
+  a poprzednia wersja nie skończyła w 50.
+- Na serwerze program niczego nie usuwa i nie pokazuje tam kosza. Kosz działa
+  jak dotąd na dyskach, nośnikach USB i w folderach sieciowych, które
+  użytkownik sam zamontował.
+- „Eksportuj listę” zapisuje wszystkie grupy z sumami w jednym pliku i nigdy
+  nie nadpisuje innego. Lista z serwera jest zarazem skryptem POSIX sh, który
+  właściciel uruchamia sam: najpierw próba, potem usuwanie. Każdy plik jest
+  przed usunięciem porównywany na serwerze z kopią, która zostaje. Okno
+  i początek pliku podają gotowe polecenia dla wszystkich obsługiwanych
+  systemów.
+- „Anuluj” kończy wyszukiwanie od razu, także gdy dysk lub serwer milczy.
+- Szukanie zgubionego zdjęcia z ulubionych na serwerze też pomija dowiązania.
+  Szukanie duplikatów od folderu na dysku nie wchodzi do podłączonych serwerów.
+- Okno łączenia z serwerem: wiersze listy są tej samej szerokości co pola.
+- `docs/INSTALACJA.md`: jak ustawić na serwerze konto tylko do odczytu.
+- Testy: `sftp_mount` (dowiązania, pętla, zerwane połączenie, lista uruchamiana
+  w sh, dash, bash i busybox) i `gtk_ui` (okno duplikatów na serwerze).
+  Nie sprawdzono na FreeBSD, OpenBSD ani na zdalnym serwerze.
+
 ## 0.24.0 — zdjęcia i filmy z serwera SSH (SFTP)
 
 - Przycisk „Serwer SSH” nad listą plików albo `Ctrl+Alt+U` łączy z serwerem

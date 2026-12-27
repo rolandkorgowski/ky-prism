@@ -254,8 +254,9 @@ void SftpLink::start() {
   // Links are followed on the server, so they show what is there.
   QStringList arguments{
       "-f", wanted.source(), mountPoint, "-o",
+      // dcache_dir_timeout: see ServerFiles::rememberedMs
       "ro,auto_cache,follow_symlinks,dcache_max_size=200000,"
-      "dcache_stat_timeout=120,dcache_dir_timeout=5",
+      "dcache_stat_timeout=120,dcache_dir_timeout=2",
       // A network that went away is noticed within 15 to 20 seconds.
       "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o",
       "ConnectTimeout=10"};

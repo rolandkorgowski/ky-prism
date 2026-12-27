@@ -241,6 +241,44 @@ void message(GtkWindow *parent, const QString &title, const QString &text,
   gtk_window_present(window);
 }
 
+void commands(GtkWindow *parent, const QString &title, const QString &text,
+              const QList<Command> &list, const QString &note) {
+  auto s = shell(parent, title, {}, {}, 640, -1, true);
+  auto finish = oneAnswer(parent, s.window, {});
+  *s.close = [finish] { finish(0); };
+  gtk_box_append(GTK_BOX(s.body), wrapped(text));
+  for (const auto &command : list) {
+    auto *part = Gx::vbox(4);
+    gtk_box_append(GTK_BOX(part), wrapped(command.caption, "prism-dim"));
+    auto *row = Gx::hbox(8);
+    auto *line = wrapped({}, "prism-card");
+    Ui::literal(line, command.text);
+    gtk_label_set_wrap_mode(GTK_LABEL(line), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(line), TRUE);
+    gtk_widget_set_can_focus(line, FALSE);
+    gtk_widget_set_hexpand(line, TRUE);
+    gtk_box_append(GTK_BOX(row), line);
+    auto *copy = Ui::button("clipboard", {}, "Kopiuj polecenie", [line] {
+      gdk_clipboard_set_text(gtk_widget_get_clipboard(line),
+                             gtk_label_get_text(GTK_LABEL(line)));
+    });
+    Ui::accessible(copy, "Kopiuj polecenie");
+    gtk_widget_set_valign(copy, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), copy);
+    gtk_box_append(GTK_BOX(part), row);
+    gtk_box_append(GTK_BOX(s.body), part);
+  }
+  if (!note.isEmpty())
+    gtk_box_append(GTK_BOX(s.body), wrapped(note, "prism-dim"));
+  auto *row = actionRow();
+  gtk_box_append(GTK_BOX(row), spacer());
+  auto *close = Ui::button({}, "&Zamknij", {}, [finish] { finish(0); });
+  gtk_box_append(GTK_BOX(row), close);
+  gtk_window_set_focus(s.window, close);
+  gtk_box_append(GTK_BOX(s.body), row);
+  gtk_window_present(s.window);
+}
+
 namespace {
 GtkWidget *oneLine(const QString &verbatim, const char *cssClass,
                    PangoEllipsizeMode mode) {

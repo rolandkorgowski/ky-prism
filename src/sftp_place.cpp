@@ -200,6 +200,18 @@ void change(const SftpPlace &place, bool add) {
 QList<SftpPlace> read() { return load().value_or(QList<SftpPlace>()); }
 void remember(const SftpPlace &place) { change(place, true); }
 void forget(const SftpPlace &place) { change(place, false); }
+std::optional<Remote> remote(const QString &path) {
+  const QString connection = connectionOf(path);
+  QString name = connection.mid(root().size() + 1);
+  const bool home = name.endsWith('~');
+  if (home)
+    name.chop(1);
+  auto server = SftpPlace::parse(name);
+  if (connection.isEmpty() || !server || !server->folder.isEmpty())
+    return {};
+  const QString below = path.mid(connection.size() + 1);
+  return Remote{*server, home ? below : "/" + below};
+}
 std::optional<SftpPlace> placeOf(const QString &path) {
   const QString connection = connectionOf(path);
   if (connection.isEmpty())

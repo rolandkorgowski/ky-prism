@@ -100,7 +100,71 @@ brakuje.
 W programie: przycisk „Serwer SSH” nad listą albo `Ctrl+Alt+U`, adres w postaci
 `użytkownik@serwer`, opcjonalnie port i folder. Program używa kluczy i ustawień
 z `~/.ssh`. Gdy serwer lub klucz wymaga hasła, pyta o nie w oknie i nigdzie go
-nie zapisuje. Serwer jest podłączany tylko do odczytu.
+nie zapisuje. Serwer jest podłączany tylko do odczytu: zapis odrzuca już
+system na Twoim komputerze, zanim cokolwiek trafi do serwera.
+
+#### Tylko do odczytu także po stronie serwera
+
+Tego program nie może zagwarantować, bo decyduje o tym serwer. Można to
+ustawić na serwerze dla osobnego konta. Na końcu `/etc/ssh/sshd_config` dopisz
+(zamiast `foto` nazwa konta):
+
+```
+Match User foto
+    ForceCommand internal-sftp -R
+```
+
+Sprawdź plik poleceniem `sudo sshd -t` i wczytaj go ponownie:
+
+| System na serwerze | Polecenie |
+| --- | --- |
+| Ubuntu, Debian | `sudo systemctl reload ssh` |
+| Arch, Omarchy, Fedora, RHEL | `sudo systemctl reload sshd` |
+| FreeBSD | `service sshd reload` (jako root) |
+| OpenBSD | `doas rcctl reload sshd` |
+
+Takie konto może tylko czytać pliki przez SFTP i nie uruchomi żadnego
+polecenia. Usuwanie z wyeksportowanej listy (niżej) wykonaj wtedy z innego
+konta na tym serwerze.
+
+#### Duplikaty na serwerze
+
+„Znajdź duplikaty” działa też w folderze na serwerze. Program tylko czyta:
+porównuje całą zawartość plików, a dowiązania pomija. Niczego na serwerze nie
+usuwa, dlatego przycisku „Do kosza” tam nie ma. Zaznacz zbędne kopie i wybierz
+„Eksportuj listę”. Powstaje jeden plik na Twoim dysku. Jest w nim lista
+wszystkich grup (`=` zostaje, `-` do usunięcia) i skrypt, który uruchamiasz sam:
+
+```
+ssh jan@nas sh -s proba < 'duplikaty-nas-2026-12-27.sh'   # tylko pokazuje
+ssh jan@nas sh -s usun < 'duplikaty-nas-2026-12-27.sh'    # usuwa na stałe
+```
+
+Gotowe polecenia, z adresem i portem Twojego serwera, pokazuje okno po
+zapisaniu i początek pliku. Tuż przed usunięciem skrypt sprawdza na serwerze,
+że kopia, która zostaje, istnieje, jest innym plikiem i ma tę samą zawartość
+bajt po bajcie. W razie wątpliwości plik zostaje. Skrypt przerwany w trakcie
+usuwania może zostawić jeden plik z dopiskiem `.ky-prism` w nazwie: to cały
+plik, wystarczy przywrócić mu nazwę.
+
+| System na serwerze | Gdy pliki należą do innego użytkownika | Gdy brakuje `cmp` |
+| --- | --- | --- |
+| Ubuntu, Debian | `sudo sh duplikaty-ky-prism.sh proba` | `sudo apt install diffutils` |
+| Arch, Omarchy | `sudo sh duplikaty-ky-prism.sh proba` | `sudo pacman -S diffutils` |
+| Fedora, RHEL | `sudo sh duplikaty-ky-prism.sh proba` | `sudo dnf install diffutils` |
+| FreeBSD | `su -m root -c 'sh duplikaty-ky-prism.sh proba'` | jest w systemie |
+| OpenBSD | `doas sh duplikaty-ky-prism.sh proba` | jest w systemie |
+
+Te polecenia wpisuje się na serwerze, po skopiowaniu listy przez
+`scp 'duplikaty-nas-2026-12-27.sh' jan@nas:duplikaty-ky-prism.sh`. Po udanej
+próbie zamień `proba` na `usun`.
+
+Serwer NAS może pokazywać przez SFTP krótsze ścieżki niż ma naprawdę. Próba
+napisze wtedy, że plików nie ma. Dopisz ich początek, na przykład
+`sh -s proba /volume1`.
+
+Duplikaty w folderach sieciowych, które sam zamontujesz (NFS, SMB, własne
+`sshfs`), działają jak na zwykłym dysku, razem z koszem.
 
 ### FreeBSD i OpenBSD: po co root i dwa warianty
 
@@ -220,8 +284,8 @@ W każdej paczce są `KOPIA.txt` (co zawiera, z jakiego systemu) i
 Na docelowym komputerze lub koncie:
 
 ```sh
-tar xzf ky-prism-0.24.0-przeniesienie.tar.gz
-cd ky-prism-0.24.0
+tar xzf ky-prism-0.25.0-przeniesienie.tar.gz
+cd ky-prism-0.25.0
 ./run.sh
 ```
 

@@ -28,6 +28,12 @@ void message(GtkWindow *parent, const QString &title, const QString &text,
              const QString &detail, const QStringList &buttons,
              int defaultButton, int cancelButton,
              std::function<void(int)> done);
+// Commands for the user's own terminal, each with a button that copies it.
+struct Command {
+  QString caption, text; // the caption through the catalogue
+};
+void commands(GtkWindow *parent, const QString &title, const QString &text,
+              const QList<Command> &list, const QString &note);
 // Modal choice of one row; -1 when cancelled. Name and detail are shown
 // verbatim, the state and its tip through the catalogue; a state that needs a
 // tip is drawn dimmed.

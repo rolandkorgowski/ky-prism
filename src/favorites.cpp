@@ -1,4 +1,7 @@
 #include "favorites.h"
+#include "read_ahead.h"
+#include "server_files.h"
+#include "sftp_place.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -49,7 +52,8 @@ QString FavoriteStore::hash(const QString&path,const std::shared_ptr<std::atomic
  cancelled(token);QFile f(path);if(!QFileInfo(path).isFile() || !f.open(QIODevice::ReadOnly))fail("Nie można odczytać zdjęcia: "+path.left(512));
  struct stat before{},after{},named{};if(fstat(f.handle(),&before))fail("Nie można sprawdzić pliku.");
  QCryptographicHash md5(QCryptographicHash::Md5);QByteArray buffer(1024*1024,Qt::Uninitialized);qint64 count=0;QElapsedTimer clock;clock.start();
- while(true){cancelled(token);auto n=f.read(buffer.data(),buffer.size());if(n<0)fail("Błąd odczytu podczas liczenia MD5.");if(n==0)break;md5.addData(QByteArrayView(buffer.constData(),n));count+=n;if(progress && clock.elapsed()>=100){progress(count,before.st_size);clock.restart();}}
+ ReadAhead ahead;ahead.open(f.handle(),before.st_size);ahead.soon(0);
+ while(true){cancelled(token);auto n=f.read(buffer.data(),buffer.size());if(n>0)ahead.done(count,n);if(n<0)fail("Błąd odczytu podczas liczenia MD5.");if(n==0)break;md5.addData(QByteArrayView(buffer.constData(),n));count+=n;if(progress && clock.elapsed()>=100){progress(count,before.st_size);clock.restart();}}
  if(progress)progress(count,before.st_size);
  if(fstat(f.handle(),&after) || stat(QFile::encodeName(path).constData(),&named) || before.st_size!=after.st_size || before.st_mtim.tv_sec!=after.st_mtim.tv_sec || before.st_mtim.tv_nsec!=after.st_mtim.tv_nsec || before.st_ctim.tv_sec!=after.st_ctim.tv_sec || before.st_ctim.tv_nsec!=after.st_ctim.tv_nsec || after.st_ino!=named.st_ino || after.st_dev!=named.st_dev || count!=after.st_size)fail("Zdjęcie zmieniło się podczas odczytu — spróbuj ponownie.");
  cancelled(token);if(size)*size=after.st_size;return QString::fromLatin1(md5.result().toHex());
@@ -74,6 +78,19 @@ QList<Favorite> FavoriteStore::relocate(const QString&id,const QString&path,cons
 FavoriteResult FavoriteStore::find(const Favorite&entry,const QString&root,const std::shared_ptr<std::atomic_bool>&token,const Progress&progress) {
  if(!QFileInfo(root).isDir())fail("Wskaż istniejący katalog do przeszukania.");
  FavoriteResult result;result.search=true;result.id=entry.id;QElapsedTimer clock;clock.start();qint64 seen=0;
+ if(SftpPlaces::contains(root)) { // links there look like files and folders
+  const ServerFiles server(root);QStringList candidates;ServerFiles::Walk walk;
+  walk.wanted=[](const QByteArray&){return true;};walk.skipped=[](const QByteArray&){return false;};
+  walk.goOn=[&]{cancelled(token);};
+  walk.seen=[&](qint64 count){seen=count;if(progress && clock.elapsed()>=100){progress(seen,-1);clock.restart();}};
+  walk.found=[&](const QByteArray&below,qint64 size){if(size==entry.size)candidates.append(QDir::cleanPath(root)+"/"+QFile::decodeName(below));};
+  server.walk(walk);
+  for(const auto&candidate:std::as_const(candidates)){
+   if(result.matches.size()>=20){result.limited=true;break;}
+   try{if(hash(candidate,token,[&](qint64,qint64){if(progress)progress(seen,-1);})==entry.md5)result.matches.append(absolute(candidate));}catch(const std::exception&){cancelled(token);server.check();}
+  }
+  server.check();return result;
+ }
  QDirIterator it(root,QDir::Files|QDir::Dirs|QDir::Hidden|QDir::NoDotAndDotDot|QDir::NoSymLinks,QDirIterator::Subdirectories);
  while(it.hasNext()){
   cancelled(token);QString candidate=it.next();++seen;

@@ -43,7 +43,16 @@ QList<SftpPlace> read();
 void remember(const SftpPlace &place);
 void forget(const SftpPlace &place);
 // Where `path`, saved while a server was connected, is on that server.
+// Only for servers that are still remembered.
 std::optional<SftpPlace> placeOf(const QString &path);
+// The same for any path below root(), told by its name alone. `path` is as the
+// server has it: from "/", or from the home folder.
+struct Remote {
+  SftpPlace server; // without a folder
+  QString path;
+  QString text() const { return server.address() + ":" + path; }
+};
+std::optional<Remote> remote(const QString &path);
 } // namespace SftpPlaces
 
 // What this system has for the connection.

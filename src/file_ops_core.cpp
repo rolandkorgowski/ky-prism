@@ -1,6 +1,9 @@
 // Toolkit-independent copy / duplicate / trash operations (QtCore only).
 #include "file_ops_core.h"
 #include "media_types.h"
+#include "server_files.h"
+#include "sftp_place.h"
+#include "spread.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -20,6 +23,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
+#include <mutex>
 #ifdef __linux__
 #include <linux/fs.h>
 #include <sys/syscall.h>
@@ -28,6 +32,7 @@
 #include <sys/stat.h>
 #include <tuple>
 #include <unistd.h>
+#include <vector>
 namespace {
 void fail(const QString &s) { throw std::runtime_error(s.toStdString()); }
 void checkCancel(const std::shared_ptr<std::atomic_bool> &t) {
@@ -545,15 +550,25 @@ int filmByContent(const QByteArray &head) {
 }
 // The first and the last bytes: enough to tell nearly all different files of
 // one size apart, without reading them whole.
-QByteArray sample(const QString &path, qint64 size, int *film) {
+QByteArray sample(const QString &path, qint64 size, bool server, int *film) {
   constexpr qint64 part = 16 * 1024;
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
     return {};
+  const qint64 rest = std::min(std::max<qint64>(0, size - part), part);
+#if defined(__linux__) && defined(POSIX_FADV_RANDOM)
+  // Both parts in one go, and nothing around them.
+  if (server && rest) {
+    posix_fadvise(file.handle(), 0, 0, POSIX_FADV_RANDOM);
+    posix_fadvise(file.handle(), off_t(size - rest), off_t(rest),
+                  POSIX_FADV_WILLNEED);
+  }
+#else
+  (void)server;
+#endif
   QByteArray bytes = file.read(std::min(size, part));
   *film = filmByContent(bytes);
-  if (size > part) {
-    const qint64 rest = std::min(size - part, part);
+  if (rest) {
     if (!file.seek(size - rest))
       return {};
     bytes += file.read(rest);
@@ -562,22 +577,33 @@ QByteArray sample(const QString &path, qint64 size, int *film) {
     return {};
   return QCryptographicHash::hash(bytes, QCryptographicHash::Md5);
 }
-} // namespace
-DuplicateScan
-FileOps::findDuplicates(const QString &root,
-                        const std::shared_ptr<std::atomic_bool> &token,
-                        const Progress &progress) {
-  if (!QFileInfo(root).isDir() || QFileInfo(root).isSymLink())
-    fail("Wskaż zwykły katalog do przeszukania.");
-  if (!QFileInfo(root).isReadable() || !QFileInfo(root).isExecutable())
-    fail("Brak dostępu do: " + root);
-  DuplicateScan scan;
+// Progress from any of these threads, ten times a second.
+class Pace {
+  const Progress &progress;
+  std::mutex guard;
   QElapsedTimer clock;
-  clock.start();
-  // 1. Same size. The list alone is read here, no file is opened.
-  QHash<qint64, QStringList> sizes;
-  QStringList folders{QDir::cleanPath(QFileInfo(root).absoluteFilePath())};
-  qint64 entries = 0;
+
+public:
+  explicit Pace(const Progress &to) : progress(to) { clock.start(); }
+  void tell(qint64 done, qint64 total) {
+    if (!progress)
+      return;
+    const std::lock_guard lock(guard);
+    if (clock.elapsed() < 100)
+      return;
+    progress(done, total);
+    clock.restart();
+  }
+};
+constexpr int mostFiles = 500000;
+void tooMany() {
+  fail("Limit 500 000 zdjęć i filmów. Wybierz mniejszy katalog.");
+}
+using Sizes = QHash<qint64, QStringList>;
+
+void listDisk(const QString &root, const std::shared_ptr<std::atomic_bool> &token,
+              Pace &pace, Sizes &sizes, DuplicateScan &scan, qint64 &entries) {
+  QStringList folders{root};
   while (!folders.isEmpty()) {
     QDirIterator it(folders.takeLast(), QDir::Files | QDir::Dirs |
                                             QDir::NoDotAndDotDot |
@@ -586,13 +612,10 @@ FileOps::findDuplicates(const QString &root,
       checkCancel(token);
       const QString path = it.next();
       const auto info = it.fileInfo();
-      ++entries;
-      if (progress && clock.elapsed() >= 100) {
-        progress(entries, -1);
-        clock.restart();
-      }
+      pace.tell(++entries, -1);
       if (info.isDir()) {
-        if (skippedFolder(info.fileName()))
+        // A server below a folder of the disk is searched on its own only.
+        if (skippedFolder(info.fileName()) || SftpPlaces::contains(path))
           continue;
         if (info.isReadable() && info.isExecutable())
           folders.append(path);
@@ -606,83 +629,170 @@ FileOps::findDuplicates(const QString &root,
         ++scan.unreadable;
         continue;
       }
-      if (++scan.files > 500000)
-        fail("Limit 500 000 zdjęć i filmów. Wybierz mniejszy katalog.");
+      if (++scan.files > mostFiles)
+        tooMany();
       sizes[info.size()].append(path);
     }
   }
+}
+} // namespace
+DuplicateScan
+FileOps::findDuplicates(const QString &folder,
+                        const std::shared_ptr<std::atomic_bool> &token,
+                        const Progress &progress) {
+  if (!QFileInfo(folder).isDir() || QFileInfo(folder).isSymLink())
+    fail("Wskaż zwykły katalog do przeszukania.");
+  if (!QFileInfo(folder).isReadable() || !QFileInfo(folder).isExecutable())
+    fail("Brak dostępu do: " + folder);
+  const QString root = QDir::cleanPath(QFileInfo(folder).absoluteFilePath());
+  std::unique_ptr<ServerFiles> server;
+  if (SftpPlaces::contains(root))
+    server = std::make_unique<ServerFiles>(root);
+  // A server mostly keeps us waiting, so several files are read at once; sshfs
+  // has ten threads, the others are for the window. A disk is read by one, in
+  // order.
+  const int threads = server ? 6 : 1;
+  DuplicateScan scan;
+  Pace pace(progress);
+  // 1. Same size. The list alone is read here, no file is opened.
+  Sizes sizes;
+  qint64 entries = 0;
+  if (server) {
+    ServerFiles::Walk walk;
+    walk.threads = threads;
+    walk.wanted = [](const QByteArray &name) {
+      return MediaTypes::isMedia(QFile::decodeName(name));
+    };
+    walk.skipped = [](const QByteArray &name) {
+      return skippedFolder(QFile::decodeName(name));
+    };
+    walk.goOn = [&] { checkCancel(token); };
+    walk.seen = [&](qint64 count) { pace.tell(entries = count, -1); };
+    walk.found = [&](const QByteArray &below, qint64 size) {
+      if (size <= 0)
+        return;
+      if (++scan.files > mostFiles)
+        tooMany();
+      sizes[size].append(root + "/" + QFile::decodeName(below));
+    };
+    const auto walked = server->walk(walk);
+    scan.links = walked.links;
+    scan.linksUnknown = walked.linksUnknown;
+    scan.unreadable = walked.unreadable;
+  } else
+    listDisk(root, token, pace, sizes, scan, entries);
   // 2. One name of each file, and the same beginning and end.
+  struct Look {
+    Candidate file;
+    qint64 size = 0;
+    QByteArray bytes;
+    int film = -1;
+    enum { Skipped, Changed, Unreadable, Read } state = Skipped;
+  };
+  std::vector<Look> looks;
+  for (auto size = sizes.cbegin(); size != sizes.cend(); ++size)
+    if (size.value().size() > 1)
+      for (const auto &path : size.value())
+        looks.push_back({{path, {}}, size.key(), {}, -1, Look::Skipped});
+  sizes.clear();
+  QSet<QPair<quint64, quint64>> seen; // of one size
+  qint64 seenSize = -1;
+  spread(qsizetype(looks.size()), threads, [&](qsizetype i) {
+    checkCancel(token);
+    pace.tell(entries, -1);
+    auto &look = looks[size_t(i)];
+    struct stat st{};
+    if (lstat(QFile::encodeName(look.file.path).constData(), &st) ||
+        !S_ISREG(st.st_mode) || st.st_size != look.size) {
+      look.state = Look::Changed;
+      return;
+    }
+    if (!server) { // the numbers of a server's files are made up on this side
+      if (seenSize != look.size)
+        seen.clear();
+      seenSize = look.size;
+      const QPair<quint64, quint64> identity(st.st_dev, st.st_ino);
+      if (seen.contains(identity))
+        return;
+      seen.insert(identity);
+    }
+    look.file.stamp = stampOf(st);
+    look.bytes = sample(look.file.path, look.size, server != nullptr, &look.film);
+    look.state = look.bytes.isEmpty() ? Look::Unreadable : Look::Read;
+  });
   struct Alike {
     int film = -1;
     QList<Candidate> files;
   };
   QList<Alike> alike;
   qint64 total = 0;
-  for (auto size = sizes.cbegin(); size != sizes.cend(); ++size) {
-    if (size.value().size() < 2)
-      continue;
-    QSet<QPair<quint64, quint64>> seen;
+  for (size_t first = 0, last = 0; first < looks.size(); first = last) {
     QHash<QByteArray, Alike> samples;
-    for (const auto &path : size.value()) {
-      checkCancel(token);
-      struct stat st{};
-      if (lstat(QFile::encodeName(path).constData(), &st) ||
-          !S_ISREG(st.st_mode) || st.st_size != size.key()) {
-        ++scan.changed;
+    const qint64 size = looks[first].size;
+    for (last = first; last < looks.size() && looks[last].size == size; ++last) {
+      const auto &look = looks[last];
+      scan.changed += look.state == Look::Changed;
+      scan.unreadable += look.state == Look::Unreadable;
+      if (look.state != Look::Read)
         continue;
-      }
-      const QPair<quint64, quint64> identity(st.st_dev, st.st_ino);
-      if (seen.contains(identity))
-        continue;
-      seen.insert(identity);
-      int film = -1;
-      const auto bytes = sample(path, size.key(), &film);
-      if (bytes.isEmpty())
-        ++scan.unreadable;
-      else {
-        auto &same = samples[bytes];
-        same.film = film;
-        same.files.append({path, stampOf(st)});
-      }
-      if (progress && clock.elapsed() >= 100) {
-        progress(entries, -1);
-        clock.restart();
-      }
+      auto &same = samples[look.bytes];
+      same.film = look.film;
+      same.files.append(look.file);
     }
     for (const auto &same : std::as_const(samples))
       if (same.files.size() > 1) {
         alike.append(same);
-        total += size.key() * same.files.size();
+        total += size * same.files.size();
       }
   }
+  looks = {};
   // 3. The whole content.
-  qint64 done = 0;
+  struct Whole {
+    const Candidate *file;
+    QString md5;
+    enum { Fine, Changed, Unreadable } state = Fine;
+  };
+  std::vector<Whole> wholes;
+  for (const auto &same : std::as_const(alike))
+    for (const auto &file : same.files)
+      wholes.push_back({&file, {}, Whole::Fine});
+  std::atomic<qint64> done{0};
+  spread(qsizetype(wholes.size()), threads, [&](qsizetype i) {
+    checkCancel(token);
+    auto &whole = wholes[size_t(i)];
+    const auto &file = *whole.file;
+    qint64 counted = 0;
+    try {
+      qint64 read = 0;
+      whole.md5 = FavoriteStore::hash(
+          file.path, token,
+          [&](qint64 n, qint64) {
+            done += n - counted;
+            counted = n;
+            pace.tell(std::min(done.load(), total), total);
+          },
+          &read);
+      // The stamp is older than the reading: it covers all that was read.
+      if (read != file.stamp.size || !untouched(file.path, file.stamp))
+        whole.state = Whole::Changed;
+    } catch (const std::exception &) {
+      checkCancel(token);
+      if (server)
+        server->check();
+      whole.state = QFileInfo(file.path).isReadable() ? Whole::Changed
+                                                      : Whole::Unreadable;
+    }
+    done += file.stamp.size - counted;
+  });
+  size_t at = 0;
   for (const auto &same : std::as_const(alike)) {
-    const qint64 size = same.files.first().stamp.size;
     QHash<QString, QList<Candidate>> contents;
     for (const auto &file : same.files) {
-      checkCancel(token);
-      try {
-        qint64 read = 0;
-        const auto md5 = FavoriteStore::hash(
-            file.path, token,
-            [&](qint64 n, qint64) {
-              if (progress && clock.elapsed() >= 100) {
-                progress(done + n, total);
-                clock.restart();
-              }
-            },
-            &read);
-        // The stamp is older than the reading: it covers all that was read.
-        if (read == size && untouched(file.path, file.stamp))
-          contents[md5].append(file);
-        else
-          ++scan.changed;
-      } catch (const std::exception &) {
-        checkCancel(token);
-        ++(QFileInfo(file.path).isReadable() ? scan.changed : scan.unreadable);
-      }
-      done += size;
+      const auto &whole = wholes[at++];
+      scan.changed += whole.state == Whole::Changed;
+      scan.unreadable += whole.state == Whole::Unreadable;
+      if (whole.state == Whole::Fine)
+        contents[whole.md5].append(file);
     }
     for (auto content = contents.begin(); content != contents.end(); ++content) {
       auto &copies = content.value();
@@ -698,7 +808,7 @@ FileOps::findDuplicates(const QString &root,
       DuplicateGroup group;
       group.name = QFileInfo(copies.first().path).fileName();
       group.md5 = content.key();
-      group.size = size;
+      group.size = copies.first().stamp.size;
       group.video =
           same.film < 0 ? MediaTypes::isVideo(group.name) : same.film > 0;
       for (const auto &copy : std::as_const(copies)) {
@@ -709,6 +819,8 @@ FileOps::findDuplicates(const QString &root,
     }
   }
   checkCancel(token);
+  if (server)
+    server->check(); // files that failed because of it are not "changed"
   std::sort(scan.groups.begin(), scan.groups.end(),
             [](const DuplicateGroup &a, const DuplicateGroup &b) {
               return std::tuple(-a.size * (a.paths.size() - 1), a.paths.first()) <

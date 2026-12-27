@@ -7,7 +7,9 @@
 // "Znajdź duplikaty": photographs and films with exactly the same content in a
 // folder and below it. Every group shows its picture once and lists where the
 // copies are; the chosen ones go to the system trash after one question. One
-// copy of a group can never be chosen.
+// copy of a group can never be chosen. The groups can be saved as a list
+// (duplicate_list.h). Nothing is deleted on an SSH server: there the list is
+// all, and it says how the owner can do it.
 class DuplicatesDialog {
   struct Impl;
   std::unique_ptr<Impl> d;
@@ -18,7 +20,7 @@ public:
   void present();
   void hide();
   void cancelForShutdown();
-  bool active() const;  // searching or moving to the trash
+  bool active() const;  // searching, saving or moving to the trash
   bool writing() const; // moving to the trash
   bool canStart() const;
   bool animating() const;
@@ -32,6 +34,7 @@ public:
   void toggleForTest(const QString &path);
   void markSpareForTest();
   void askForTest();
+  void exportForTest(const QString &file);
   int groupCount() const;
   int rowCount() const;
   QStringList marked() const;

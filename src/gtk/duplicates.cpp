@@ -1,6 +1,8 @@
 #include "duplicates.h"
 #include "dialogs.h"
+#include "duplicate_list.h"
 #include "file_ops_core.h"
+#include "folder_job.h"
 #include "icons.h"
 #include "path_probe.h"
 #include "sftp_place.h"
@@ -10,6 +12,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFutureWatcher>
+#include <QStandardPaths>
 #include <QThreadPool>
 #include <QtConcurrent>
 #include <algorithm>
@@ -33,6 +36,11 @@ struct SearchResult {
 struct LookResult {
   QStringList changed;
   QString error;
+  bool cancelled = false;
+};
+struct SaveResult {
+  DuplicateList::Written written;
+  QString path, error, trial, real; // the commands for a server
   bool cancelled = false;
 };
 struct MoveResult {
@@ -63,6 +71,11 @@ QString amount(const DuplicateCount &count) {
 }
 QString folderOf(const QString &path) {
   return path.left(std::max<qsizetype>(1, path.lastIndexOf('/')));
+}
+// As the user knows it: on a server "jan@nas:/srv/foto".
+QString shownPath(const QString &path) {
+  const auto remote = SftpPlaces::remote(path);
+  return remote ? remote->text() : path;
 }
 QString nameOf(const QString &path) {
   return path.mid(path.lastIndexOf('/') + 1);
@@ -125,13 +138,14 @@ static void prism_copy_class_init(PrismCopyClass *type) {
 }
 
 struct DuplicatesDialog::Impl : QObject {
-  enum State { Idle, Searching, Checking, Moving };
+  enum State { Idle, Searching, Checking, Moving, Saving };
   DuplicatesDialog *q = nullptr;
   Dialogs::Shell s;
   QThreadPool pool;
-  QFutureWatcher<SearchResult> search;
+  FolderJob<SearchResult> search; // can be left: a server may never answer
   QFutureWatcher<LookResult> look;
   QFutureWatcher<MoveResult> move;
+  QFutureWatcher<SaveResult> saving;
   std::shared_ptr<std::atomic_bool> token =
       std::make_shared<std::atomic_bool>(false);
   std::shared_ptr<bool> alive = std::make_shared<bool>(true);
@@ -142,7 +156,7 @@ struct DuplicatesDialog::Impl : QObject {
             *notice = nullptr, *markAll = nullptr, *unmark = nullptr,
             *list = nullptr, *emptyTitle = nullptr, *emptyText = nullptr,
             *progress = nullptr, *message = nullptr, *remove = nullptr,
-            *cancel = nullptr;
+            *exporting = nullptr, *cancel = nullptr;
   GListStore *store = nullptr;
   GtkSingleSelection *selection = nullptr;
   std::vector<GroupPtr> groups;
@@ -151,6 +165,9 @@ struct DuplicatesDialog::Impl : QObject {
   State state = Idle;
   bool settling = false, stopped = false, closing = false;
   bool slow = false; // looking at the files takes long enough to be told
+  bool remote = false; // on an SSH server: nothing is deleted there
+  bool linksUnknown = false;
+  int links = 0;
   // What the totals leave out: places the search could not read, and copies
   // that changed after it.
   int unread = 0, outdated = 0;
@@ -249,6 +266,23 @@ struct DuplicatesDialog::Impl : QObject {
     return Ui::tr(Ui::counted(groups, "w %1 grupie", "w %1 grupach",
                               "w %1 grupach"));
   }
+  // What the search did not look into: said also when it found nothing.
+  QStringList leftOut() const {
+    QStringList left;
+    if (links)
+      left << Ui::counted(links, "Pominięto %1 dowiązanie.",
+                          "Pominięto %1 dowiązania.", "Pominięto %1 dowiązań.")
+           << "Foldery, do których prowadzą dowiązania, przeszukaj osobno.";
+    if (unread)
+      left << Ui::counted(unread,
+                          "Pominięto %1 miejsce: brak dostępu albo plik "
+                          "zmieniał się w trakcie.",
+                          "Pominięto %1 miejsca: brak dostępu albo pliki "
+                          "zmieniały się w trakcie.",
+                          "Pominięto %1 miejsc: brak dostępu albo pliki "
+                          "zmieniały się w trakcie.");
+    return left;
+  }
   // The totals are counted from the groups on the list, nothing else.
   void describeSummary() {
     if (groups.empty())
@@ -286,14 +320,14 @@ struct DuplicatesDialog::Impl : QObject {
                                   .arg(exact(found.all.bytes)))
                      .constData());
     QStringList left;
-    if (unread)
-      left << Ui::tr(Ui::counted(unread,
-                                 "Pominięto %1 miejsce: brak dostępu albo plik "
-                                 "zmieniał się w trakcie.",
-                                 "Pominięto %1 miejsca: brak dostępu albo pliki "
-                                 "zmieniały się w trakcie.",
-                                 "Pominięto %1 miejsc: brak dostępu albo pliki "
-                                 "zmieniały się w trakcie."));
+    for (const auto &text : leftOut())
+      left << Ui::tr(text);
+    if (remote)
+      left << Ui::tr(linksUnknown
+                         ? "Program sshfs w tym systemie nie odróżnia dowiązań "
+                           "od plików, więc mogą być wśród duplikatów."
+                         : "Twarde dowiązania serwer pokazuje jak osobne pliki, "
+                           "więc mogą być wśród duplikatów.");
     if (outdated)
       left << Ui::tr(Ui::counted(
           outdated,
@@ -306,7 +340,7 @@ struct DuplicatesDialog::Impl : QObject {
   }
   // Looking at the files is over at once, unless the disk is slow.
   bool calmState() const {
-    return state == Idle || (state == Checking && !slow);
+    return state == Idle || ((state == Checking || state == Saving) && !slow);
   }
   void update() {
     const bool idle = calmState() && !settling && !stopped;
@@ -317,6 +351,14 @@ struct DuplicatesDialog::Impl : QObject {
     gtk_widget_set_sensitive(unmark, idle && any);
     gtk_widget_set_sensitive(list, idle);
     gtk_widget_set_sensitive(remove, idle && any);
+    gtk_widget_set_visible(remove, !remote);
+    gtk_widget_set_sensitive(exporting, idle && !groups.empty());
+    Gx::setClass(exporting, "suggested", remote && any);
+    Ui::text(Ui::buttonLabel(exporting),
+             remote && any ? QString("Eksportuj &listę: %1 (%2)")
+                                 .arg(marked.all.copies)
+                                 .arg(sizeText(marked.all.bytes))
+                           : QString("Eksportuj &listę…"));
     gtk_widget_set_sensitive(cancel, TRUE);
     // One emphasised button at a time: first the search, then the trash.
     Gx::setClass(start, "suggested", groups.empty());
@@ -382,10 +424,15 @@ struct DuplicatesDialog::Impl : QObject {
                    group.data.stamps.value(index).modified())
                    .toString("yyyy-MM-dd HH:mm"))
             .constData());
-    gtk_widget_set_tooltip_text(row->file, Gx::u8(row->path).constData());
+    gtk_widget_set_tooltip_text(row->file,
+                                Gx::u8(shownPath(row->path)).constData());
     gtk_check_button_set_active(GTK_CHECK_BUTTON(row->check), marked);
-    const auto badge = Ui::tr(marked ? "do kosza" : "zostaje");
+    const auto badge = Ui::tr(!marked  ? "zostaje"
+                              : remote ? "do usunięcia"
+                                       : "do kosza");
     gtk_label_set_text(GTK_LABEL(row->badge), Gx::u8(badge).constData());
+    // As wide for every caption: dates and folders stay in one line.
+    gtk_label_set_width_chars(GTK_LABEL(row->badge), remote ? 12 : 9);
     Gx::setClass(row->file, "marked", marked);
     gtk_accessible_update_property(
         GTK_ACCESSIBLE(row->file), GTK_ACCESSIBLE_PROPERTY_LABEL,
@@ -510,7 +557,6 @@ struct DuplicatesDialog::Impl : QObject {
     gtk_widget_set_valign(sameFolder, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(row->file), sameFolder);
     row->badge = cell("prism-dup-badge", PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_width_chars(GTK_LABEL(row->badge), 9);
     gtk_label_set_xalign(GTK_LABEL(row->badge), 0.5f);
     gtk_widget_set_valign(row->badge, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(row->file), row->badge);
@@ -762,7 +808,8 @@ struct DuplicatesDialog::Impl : QObject {
   }
   void clear() {
     groups.clear();
-    unread = outdated = 0;
+    unread = outdated = links = 0;
+    linksUnknown = false;
     if (store)
       g_list_store_remove_all(store);
     count();
@@ -772,7 +819,8 @@ struct DuplicatesDialog::Impl : QObject {
     if (!ready())
       return;
     root = QDir::cleanPath(QFileInfo(directory).absoluteFilePath());
-    Ui::literal(folder, root);
+    remote = SftpPlaces::contains(root);
+    Ui::literal(folder, shownPath(root));
     clear();
     say({});
     showPage("start");
@@ -787,8 +835,8 @@ struct DuplicatesDialog::Impl : QObject {
     showPage("work");
     token = std::make_shared<std::atomic_bool>(false);
     work(Searching);
-    search.setFuture(QtConcurrent::run(
-        &pool, [directory = root, t = token, report = reporter()] {
+    search.ask(root, [t = token, report = reporter()](
+                         const QString &directory, const std::atomic_bool &) {
           SearchResult result;
           try {
             result.scan = FileOps::findDuplicates(directory, t, report);
@@ -797,10 +845,9 @@ struct DuplicatesDialog::Impl : QObject {
           }
           result.cancelled = t->load();
           return result;
-        }));
+        });
   }
-  void searched() {
-    const auto result = search.result();
+  void searched(const SearchResult &result) {
     rest();
     if (result.cancelled || !result.error.isEmpty()) {
       say(result.cancelled ? "Przerwano wyszukiwanie." : result.error);
@@ -810,28 +857,26 @@ struct DuplicatesDialog::Impl : QObject {
     for (const auto &group : result.scan.groups)
       groups.push_back(std::make_shared<Group>(Group{group, {}}));
     unread = result.scan.unreadable + result.scan.changed;
+    links = result.scan.links;
+    linksUnknown = result.scan.linksUnknown;
     say(Ui::counted(result.scan.files,
                     "Sprawdzono %1 zdjęcie lub film, także w podkatalogach.",
                     "Sprawdzono %1 zdjęcia i filmy, także w podkatalogach.",
                     "Sprawdzono %1 zdjęć i filmów, także w podkatalogach."));
     if (groups.empty()) {
       Ui::text(emptyTitle, "Nie znaleziono duplikatów");
+      const auto left = leftOut();
       Ui::text(emptyText,
-               unread ? Ui::counted(unread,
-                                    "Pominięto %1 miejsce: brak dostępu albo plik "
-                                    "zmieniał się w trakcie.",
-                                    "Pominięto %1 miejsca: brak dostępu albo pliki "
-                                    "zmieniały się w trakcie.",
-                                    "Pominięto %1 miejsc: brak dostępu albo pliki "
-                                    "zmieniały się w trakcie.")
-                      : QString("Każde zdjęcie i każdy film jest tu tylko raz."));
+               left.isEmpty()
+                   ? QString("Każde zdjęcie i każdy film jest tu tylko raz.")
+                   : left.join('\n'));
       showPage("empty");
       count();
       return;
     }
-    if (SftpPlaces::contains(result.scan.groups.first().paths.first()))
-      say("Serwer pokazuje dowiązania jak osobne pliki, więc duplikat może być "
-          "dowiązaniem do tego samego pliku. Folder jest tylko do odczytu.");
+    if (remote)
+      say("Program niczego na serwerze nie usuwa. Zaznacz zbędne kopie "
+          "i wyeksportuj listę z podpowiedzią, jak usunąć je samemu.");
     risingUntil = g_get_monotonic_time() + 700 * 1000;
     fill();
     count();
@@ -844,6 +889,99 @@ struct DuplicatesDialog::Impl : QObject {
               calm(row->content);
         },
         1000);
+  }
+
+  // ----------------------------------------------------------- the list ---
+  DuplicateList listed() const {
+    DuplicateList all;
+    all.root = root;
+    for (const auto &group : groups) {
+      all.groups.append(group->data);
+      all.chosen.unite(group->marked);
+    }
+    return all;
+  }
+  void exportList() {
+    if (!ready() || groups.empty())
+      return;
+    QString place =
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (place.isEmpty() || PathProbe::isDir(place) != PathProbe::Answer::Yes)
+      place = QDir::homePath();
+    Dialogs::chooseSaveFile(s.window, "Gdzie zapisać listę duplikatów?", place,
+                            listed().suggestedName(QDate::currentDate()),
+                            [this, live = alive](QString file) {
+                              if (*live && !file.isEmpty())
+                                saveList(file);
+                            });
+  }
+  void saveList(const QString &file) {
+    if (!ready() || groups.empty())
+      return;
+    token = std::make_shared<std::atomic_bool>(false);
+    slow = false;
+    state = Saving;
+    update();
+    Gx::later(
+        [this, live = alive, t = token] {
+          if (*live && state == Saving && t == token) {
+            slow = true;
+            say("Zapisuję listę…");
+            update();
+          }
+        },
+        400);
+    saving.setFuture(
+        QtConcurrent::run(&pool, [all = listed(), file, t = token] {
+          SaveResult result;
+          result.path = file;
+          try {
+            result.written = all.save(file, t);
+            result.trial = all.command(file, false);
+            result.real = all.command(file, true);
+          } catch (const std::exception &e) {
+            result.error = QString::fromUtf8(e.what());
+          }
+          result.cancelled = t->load();
+          return result;
+        }));
+  }
+  void listSaved() {
+    const auto result = saving.result();
+    state = Idle;
+    slow = false;
+    update();
+    if (closing)
+      return;
+    if (result.cancelled || !result.error.isEmpty()) {
+      say(result.cancelled ? "Anulowano. Listy nie zapisano." : result.error);
+      return;
+    }
+    const auto &written = result.written;
+    QString text = Ui::tr("Zapisano listę: ") + result.path;
+    if (written.left)
+      text += "\n" + Ui::tr(Ui::counted(
+                          written.left,
+                          "Bez %1 nazwy, bo zawiera znaki sterujące.",
+                          "Bez %1 nazw, bo zawierają znaki sterujące.",
+                          "Bez %1 nazw, bo zawierają znaki sterujące."));
+    if (!result.real.isEmpty() && !written.chosen)
+      text += "\n" + Ui::tr("Nic nie jest zaznaczone, więc ta lista niczego nie "
+                            "usunie.");
+    say(text);
+    if (result.real.isEmpty() || !written.chosen)
+      return;
+    Dialogs::commands(
+        s.window, "Jak usunąć pliki z listy na serwerze",
+        "Lista jest zapisana. Program niczego na serwerze nie usuwa: te "
+        "polecenia możesz sam uruchomić w terminalu na swoim komputerze.",
+        {{"Próba: pokazuje, co zostałoby usunięte, i niczego nie zmienia",
+          result.trial},
+         {"Usuwanie na stałe, bez kosza", result.real}},
+        "Są takie same dla serwera z Ubuntu, Debianem, Arch, Omarchy, Fedorą, "
+        "RHEL, FreeBSD i OpenBSD. Każdy plik jest najpierw porównywany na "
+        "serwerze z kopią, która zostaje. Pliki zmienione i dowiązania są "
+        "pomijane. Dalsze podpowiedzi są na początku zapisanej listy.");
   }
 
   // ------------------------------------------------------------- removing ---
@@ -1098,11 +1236,16 @@ struct DuplicatesDialog::Impl : QObject {
   // ------------------------------------------------------------- window ---
   void stop() {
     token->store(true);
+    if (state == Searching) {
+      // Not waited for: a disk or a server may take a minute to let go.
+      search.cancel();
+      rest();
+      say("Przerwano wyszukiwanie.");
+      showPage("start");
+      return;
+    }
     gtk_widget_set_sensitive(cancel, FALSE);
-    if (state != Searching)
-      say("Anulowanie…");
-    else
-      Ui::text(phase, "Anulowanie…");
+    say("Anulowanie…");
   }
   void requestClose() {
     if (!calmState()) {
@@ -1119,7 +1262,9 @@ struct DuplicatesDialog::Impl : QObject {
   }
   // A cancelled thumbnail or a look at the files may still be inside a read
   // on a slow disk: the hidden window waits for it, the program does not.
-  bool resting() const { return cache.idle() && !pool.activeThreadCount(); }
+  bool resting() const {
+    return cache.idle() && !pool.activeThreadCount() && search.idle();
+  }
   void leave() {
     Gx::later(
         [this, live = alive] {
@@ -1297,6 +1442,11 @@ struct DuplicatesDialog::Impl : QObject {
     gtk_label_set_wrap_mode(GTK_LABEL(message), PANGO_WRAP_WORD_CHAR);
     gtk_widget_set_hexpand(message, TRUE);
     gtk_box_append(GTK_BOX(row), message);
+    exporting = Ui::button("export", "Eksportuj &listę…",
+                           "Zapisuje listę wszystkich grup w pliku na dysku",
+                           [this] { exportList(); });
+    gtk_widget_set_valign(exporting, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), exporting);
     remove = Ui::button("trash", "Do &kosza", {}, [this] { ask(); });
     Gx::addClass(remove, "destructive");
     gtk_widget_set_valign(remove, GTK_ALIGN_CENTER);
@@ -1326,8 +1476,11 @@ DuplicatesDialog::DuplicatesDialog(const QString &directory, GtkWindow *parent)
   else
     d->update();
   d->cache.setActive(true);
-  QObject::connect(&d->search, &QFutureWatcher<SearchResult>::finished, impl,
-                   [impl] { impl->searched(); });
+  d->search.answered = [impl](const QString &, SearchResult result) {
+    impl->searched(result);
+  };
+  QObject::connect(&d->saving, &QFutureWatcher<SaveResult>::finished, impl,
+                   [impl] { impl->listSaved(); });
   QObject::connect(&d->look, &QFutureWatcher<LookResult>::finished, impl,
                    [impl] { impl->looked(); });
   QObject::connect(&d->move, &QFutureWatcher<MoveResult>::finished, impl,
@@ -1345,6 +1498,7 @@ DuplicatesDialog::~DuplicatesDialog() {
   trashed = {};
   *d->alive = false;
   d->pool.waitForDone();
+  d->search.wait();
   // Every line and its controllers point back at this object.
   gtk_list_view_set_model(GTK_LIST_VIEW(d->list), nullptr);
   d->bound.clear();
@@ -1357,7 +1511,8 @@ void DuplicatesDialog::cancelForShutdown() {
     return;
   d->stopped = true;
   d->token->store(true);
-  d->search.disconnect(d.get());
+  d->search.stop();
+  d->saving.disconnect(d.get());
   d->look.disconnect(d.get());
   d->move.disconnect(d.get());
   d->cache.setActive(false);
@@ -1401,6 +1556,10 @@ void DuplicatesDialog::markSpareForTest() {
 void DuplicatesDialog::askForTest() {
   if (gtk_widget_get_sensitive(d->remove))
     g_signal_emit_by_name(d->remove, "clicked");
+}
+void DuplicatesDialog::exportForTest(const QString &file) {
+  if (gtk_widget_get_sensitive(d->exporting))
+    d->saveList(file);
 }
 int DuplicatesDialog::groupCount() const { return int(d->groups.size()); }
 int DuplicatesDialog::rowCount() const {

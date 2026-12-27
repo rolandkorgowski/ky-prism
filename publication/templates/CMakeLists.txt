@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.24.0 LANGUAGES CXX)
+project(KyPrism VERSION 0.25.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
@@ -35,7 +35,8 @@ add_library(prism_engine STATIC
   src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp src/tiff_rows.cpp
   src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/turned_copy.cpp
   src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
-  src/system_memory.cpp src/ask_pass.cpp src/sftp_place.cpp src/sftp_link.cpp)
+  src/system_memory.cpp src/ask_pass.cpp src/sftp_place.cpp src/sftp_link.cpp
+  src/server_files.cpp src/duplicate_list.cpp)
 target_include_directories(prism_engine PUBLIC src)
 target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::VIPS PkgConfig::RAW ZLIB::ZLIB JPEG::JPEG Threads::Threads ${CMAKE_DL_LIBS})
 add_library(prism_gtk STATIC

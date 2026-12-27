@@ -456,11 +456,11 @@ window.maximized .prism-root, window.fullscreen .prism-root, window.tiled .prism
 .prism-dup check { border: 1.5px solid FG50; border-radius: 6px; min-width: 16px; min-height: 16px; background-image: none; background-color: transparent; color: transparent; transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out; }
 .prism-dup check:checked { border-color: #d23c50; background-color: #d23c50; color: #ffffff; }
 .prism-dialog-root list.prism-choices { background: none; }
-.prism-dialog-root list.prism-choices > row { all: unset; margin: 0 2px 8px 2px; padding: 11px 14px 11px 12px; border-radius: 12px; border: 1px solid EDGE; background-color: FG05; transition: background-color 140ms ease-out, border-color 140ms ease-out; }
-.prism-dialog-root list.prism-choices > row:last-child { margin-bottom: 2px; }
+.prism-dialog-root list.prism-choices > row { all: unset; margin: 0 0 8px 0; padding: 11px 14px 11px 12px; border-radius: 12px; border: 1px solid EDGE; background-color: FG05; transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+.prism-dialog-root list.prism-choices > row:last-child { margin-bottom: 0; }
 .prism-dialog-root list.prism-choices > row:hover { background-color: FG10; }
 .prism-dialog-root list.prism-choices > row:selected { border-color: ACCENT80; background-color: ACCENT22; }
-.prism-dialog-root list.prism-choices > row:focus-visible { outline: 2px solid ACCENT90; outline-offset: 0; }
+.prism-dialog-root list.prism-choices > row:focus-visible { outline: 2px solid ACCENT90; outline-offset: -2px; }
 .prism-choice-icon { min-width: 42px; min-height: 42px; border-radius: 11px; background-color: FG06; }
 .prism-dialog-root .prism-choice-name { font-weight: 600; }
 .prism-dialog-root .prism-choice-detail { font-size: 0.88em; color: FG70; font-feature-settings: "tnum"; }

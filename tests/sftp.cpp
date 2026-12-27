@@ -1,16 +1,24 @@
 // The connection to an SSH server, with the system's own sshfs and
 // sftp-server and a script in the place of ssh: no network, no login.
 #include "document.h"
+#include "duplicate_list.h"
 #include "file_ops_core.h"
 #include "jpeg_file.h"
 #include "raster_source.h"
+#include "server_files.h"
 #include "sftp_link.h"
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMap>
+#include <QProcess>
+#include <QSet>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <atomic>
 #include <csignal>
@@ -158,6 +166,276 @@ void messages() {
   says("cokolwiek", "Nie udało się");
 }
 
+// ------------------------------------------------- duplicates on a server ---
+// Photographs with links of every kind. What is one file and what is another
+// is known here from how they are made.
+void makeCopies(const QString &at) {
+  for (const char *folder : {"/oryginaly", "/kopie/głębiej", "/@eaDir"})
+    QDir().mkpath(at + folder);
+  const QByteArray one = "\xff\xd8\xff" + QByteArray(70000, 'a'),
+                   two = "\xff\xd8\xff" + QByteArray(50, 'b');
+  QByteArray other = one; // the same size, beginning and end
+  other[35000] = 'x';
+  write(at + "/oryginaly/a.jpg", one);
+  write(at + "/kopie/a (1).jpg", one);
+  write(at + "/kopie/głębiej/- it's „a” \\n $(id).jpg", one);
+  write(at + "/kopie/inny.jpg", other);
+  write(at + "/oryginaly/-b.jpg", two);
+  write(at + "/kopie/b .jpg", two);
+  write(at + "/oryginaly/pusty.jpg", "");
+  write(at + "/kopie/pusty.jpg", "");
+  write(at + "/kopie/opis.txt", one);
+  write(at + "/kopie/.ukryty.jpg", one);
+  write(at + "/@eaDir/a.jpg", one);
+  // Relative links: the tree is copied with them.
+  const auto link = [&](const char *to, const char *name) {
+    if (::symlink(to, QFile::encodeName(at + name).constData()))
+      std::abort();
+  };
+  link("../oryginaly/a.jpg", "/kopie/dowiazanie.jpg");
+  link("../oryginaly", "/kopie/folder");
+  link("..", "/kopie/petla");
+  link("nigdzie.jpg", "/kopie/zerwane.jpg");
+  if (::link(QFile::encodeName(at + "/oryginaly/a.jpg").constData(),
+             QFile::encodeName(at + "/kopie/twarde.jpg").constData()))
+    std::abort();
+}
+QSet<QSet<QString>> below(const QList<DuplicateGroup> &groups, const QString &root) {
+  QSet<QSet<QString>> all;
+  for (const auto &group : groups) {
+    QSet<QString> one;
+    for (const auto &path : group.paths)
+      one.insert(path.mid(root.size()));
+    all.insert(one);
+  }
+  return all;
+}
+const QSet<QSet<QString>> copiesOnServer{
+    {"/oryginaly/a.jpg", "/kopie/a (1).jpg", "/kopie/twarde.jpg",
+     "/kopie/głębiej/- it's „a” \\n $(id).jpg"},
+    {"/oryginaly/-b.jpg", "/kopie/b .jpg"}};
+QMap<QString, QByteArray> tree(const QString &root) {
+  QMap<QString, QByteArray> all;
+  QDirIterator it(root, QDir::AllEntries | QDir::Hidden | QDir::System |
+                            QDir::NoDotAndDotDot,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QFileInfo info(it.next());
+    all[info.filePath().mid(root.size())] =
+        info.isSymLink() ? "-> " + info.symLinkTarget().toUtf8()
+        : info.isDir()   ? QByteArray("folder")
+                         : read(info.filePath());
+  }
+  return all;
+}
+struct Ran {
+  int code = -1;
+  QByteArray out, problems;
+};
+Ran run(const QString &program, const QStringList &arguments,
+        const QByteArray &input, const QString &first = {}) {
+  QProcess process;
+  auto environment = QProcessEnvironment::systemEnvironment();
+  if (!first.isEmpty())
+    environment.insert("PATH", first + ":" + environment.value("PATH"));
+  process.setProcessEnvironment(environment);
+  process.start(program, arguments);
+  process.write(input);
+  process.closeWriteChannel();
+  if (!process.waitForFinished(20000))
+    process.kill();
+  return {process.exitStatus() ? -1 : process.exitCode(),
+          process.readAllStandardOutput(), process.readAllStandardError()};
+}
+// The list as a file, and what the server's shell does with it. Here the
+// server is this computer: the paths are the real ones, only the names in the
+// list go through the folder where a connection would be.
+void lists(const QString &base) {
+  const QString disk = base + "/listy", at = disk + "/serwer",
+                mount = SftpPlaces::root() + "/jan@nas";
+  QDir().mkpath(at);
+  makeCopies(at);
+  const auto token = std::make_shared<std::atomic_bool>(false);
+  DuplicateList list;
+  list.root = mount + at;
+  for (auto group : FileOps::findDuplicates(at, token).groups) {
+    if (group.paths.size() == 3) { // from here the hard link is one more file
+      group.paths.append(at + "/kopie/twarde.jpg");
+      group.stamps.append(group.stamps.first());
+    }
+    for (auto &path : group.paths)
+      path = mount + path;
+    list.groups.append(group);
+  }
+  check(below(list.groups, mount + at) == copiesOnServer, "the set of the list");
+  DuplicateGroup odd = list.groups.last(); // a name that is two lines
+  odd.paths = {mount + at + "/x.jpg", mount + at + "/x\n- /etc/passwd"};
+  odd.stamps.resize(2);
+  odd.size = 7;
+  list.groups.append(odd);
+  DuplicateSummary all;
+  for (const auto &group : std::as_const(list.groups)) {
+    all.add(group, group.paths.size() - 1);
+    for (qsizetype i = 1; i < group.paths.size(); ++i)
+      list.chosen.insert(group.paths.at(i));
+  }
+  const auto written = list.write("moja lista.sh", QDateTime::currentDateTime());
+  const auto text = QString::fromUtf8(written.text);
+  check(written.chosen == 4 && written.left == 1 &&
+            written.text.count("\n- ") == 4 && written.text.count("\n= ") == 3 &&
+            !text.contains("\n- /etc/passwd"),
+        "every copy on a line of its own, no line made up by a name");
+  check(text.contains(QString("# Duplikaty: %1, %2 B, grupy: 3\n")
+                          .arg(all.all.copies)
+                          .arg(all.all.bytes)) &&
+            text.contains("jan@nas:" + at + "\n") && !text.contains(mount),
+        "the totals and the paths of the server");
+  check(text.contains("ssh jan@nas sh -s usun < 'moja lista.sh'"),
+        "the command is in the file");
+  for (const char *system : {"Ubuntu", "Debian", "Arch", "Omarchy", "Fedora",
+                             "RHEL", "FreeBSD", "OpenBSD"})
+    check(text.contains(system), "a hint for every system");
+  list.root = SftpPlaces::root() + "/ola@[fe80::1]:2222~/Zdjęcia";
+  check(list.command("/a b/it's.sh", true) ==
+                "ssh -p 2222 ola@fe80::1 sh -s usun < '/a b/it'\\''s.sh'" &&
+            list.suggestedName(QDate(2026, 12, 27)) ==
+                "duplikaty-fe80--1-2026-12-27.sh",
+        "port, address and quotes in the command");
+  list.root = mount + at;
+
+  // Saved once, never over a file.
+  const QString file = base + "/lista.sh";
+  check(list.save(file, token).chosen == 4 && read(file).startsWith("#!/bin/sh\n"),
+        "the list is saved");
+  const auto refused = [&](const QString &path) {
+    try {
+      list.save(path, token);
+      return false;
+    } catch (const std::exception &) {
+      return true;
+    }
+  };
+  write(base + "/zajety.sh", "moje");
+  check(refused(base + "/zajety.sh") && read(base + "/zajety.sh") == "moje" &&
+            refused(base + "/nie ma/lista.sh"),
+        "never over another file");
+  token->store(true);
+  check(refused(base + "/anulowana.sh") && !QFile::exists(base + "/anulowana.sh"),
+        "a cancelled list leaves no file");
+  token->store(false);
+
+  // A folder on a disk: a plain list.
+  DuplicateList plain;
+  plain.root = at;
+  plain.groups = FileOps::findDuplicates(at, token).groups;
+  const auto simple = plain.write("lista.txt", QDateTime::currentDateTime());
+  check(!simple.text.contains("ssh") && simple.text.count("\n= ") == 5 &&
+            simple.chosen == 0 && plain.command("x", true).isEmpty() &&
+            plain.suggestedName(QDate(2026, 12, 27)) == "duplikaty-2026-12-27.txt",
+        "a list of a disk is only a list");
+
+  if (QStandardPaths::findExecutable("cmp").isEmpty()) {
+    std::puts("lists: no cmp here, the program was not run");
+    return;
+  }
+  const auto before = tree(at);
+  auto after = before;
+  after.remove("/kopie/a (1).jpg");
+  after.remove("/kopie/głębiej/- it's „a” \\n $(id).jpg");
+  after.remove("/kopie/b .jpg");
+  // The first path stays; a test must not depend on which one that is.
+  for (const auto &group : std::as_const(list.groups))
+    if (group.paths.size() != 2 || group.size != 7)
+      check(before.contains(group.paths.first().mid((mount + at).size())), "stays");
+  int shells = 0;
+  const auto again = [&] {
+    QDir(at).removeRecursively();
+    QDir().mkpath(at);
+    makeCopies(at);
+  };
+  for (const auto &[shell, first] :
+       {std::pair("sh", ""), {"dash", ""}, {"bash", ""}, {"busybox", "sh"},
+        {"ksh", ""}, {"mksh", ""}, {"yash", ""}}) {
+    const auto program = QStandardPaths::findExecutable(shell);
+    if (program.isEmpty())
+      continue;
+    ++shells;
+    const auto with = [&](const QStringList &words) {
+      return run(program, (*first ? QStringList{first} : QStringList()) +
+                              QStringList{"-s"} + words,
+                 written.text);
+    };
+    again();
+    const auto trial = with({});
+    check(trial.code == 0 && trial.problems.isEmpty() && tree(at) == before &&
+              trial.out.count("do usunięcia: ") == 3 &&
+              trial.out.contains("pominięto (to ten sam plik") &&
+              trial.out.contains("Do usunięcia: 3. Pominięto: 1. To była próba"),
+          "the trial says what would go and changes nothing");
+    check(with({"usuń"}).code == 2 && with({"USUN"}).code == 2 && tree(at) == before,
+          "another word does nothing");
+    check(run(program, (*first ? QStringList{first} : QStringList()) +
+                           QStringList{"-s", "usun"},
+              written.text.left(written.text.size() * 3 / 4))
+                      .code != 0 &&
+              tree(at) == before,
+          "a list cut short does nothing");
+    // Changed since the search: every reason to leave a file alone.
+    QFile::remove(at + "/kopie/a (1).jpg");
+    if (::symlink("../oryginaly/a.jpg",
+                  QFile::encodeName(at + "/kopie/a (1).jpg").constData()))
+      std::abort();
+    auto bytes = read(at + "/kopie/b .jpg");
+    bytes[20] = 'z';
+    write(at + "/kopie/b .jpg", bytes);
+    QFile::remove(at + "/kopie/głębiej/- it's „a” \\n $(id).jpg");
+    const auto changed = tree(at);
+    const auto careful = with({"usun"});
+    check(careful.code == 0 && tree(at) == changed &&
+              careful.out.contains("pominięto (dowiązanie)") &&
+              careful.out.contains("pominięto (zawartość jest inna)") &&
+              careful.out.contains("pominięto (nie ma takiego pliku)") &&
+              careful.out.contains("Usunięto: 0. Pominięto: 4."),
+          "files that changed are left alone");
+    again();
+    QFile::remove(at + "/oryginaly/a.jpg"); // what was to stay is gone
+    QFile::remove(at + "/oryginaly/-b.jpg");
+    const auto lonely = tree(at);
+    check(with({"usun"}).code == 0 && tree(at) == lonely,
+          "without the copy that stays nothing goes");
+    again();
+    const auto real = with({"usun"});
+    check(real.code == 0 && real.problems.isEmpty() && tree(at) == after &&
+              real.out.contains("Usunięto: 3. Pominięto: 1."),
+          "exactly the chosen copies are deleted");
+    const auto twice = with({"usun"});
+    check(tree(at) == after && twice.out.contains("Usunięto: 0. Pominięto: 4."),
+          "a second time there is nothing left to do");
+    check(with({"usun", "/volume1"}).out.contains("Nie ma żadnego z tych plików") &&
+              tree(at) == after,
+          "paths that are not there are explained");
+  }
+  // A disk that shows one file in two places: when the copy moves, the one that
+  // stays moves with it. An `mv` that does so stands in for such a disk.
+  again();
+  const QString tools = base + "/narzedzia";
+  QDir().mkpath(tools);
+  const auto real = QStandardPaths::findExecutable("mv").toUtf8();
+  write(tools + "/mv", "#!/bin/sh\n" + real + " \"$1\" \"$2\" || exit 1\n"
+                       "for f in a.jpg -b.jpg; do\n"
+                       "  f='" + at.toUtf8() + "/oryginaly/'$f\n"
+                       "  case $2 in\n"
+                       "  *.ky-prism) " + real + " \"$f\" \"$f.obok\" ;;\n"
+                       "  *) " + real + " \"$f.obok\" \"$f\" ;;\n"
+                       "  esac\n"
+                       "done\n");
+  ::chmod(QFile::encodeName(tools + "/mv").constData(), 0700);
+  const auto double_ = run("sh", {"-s", "usun"}, written.text, tools);
+  check(tree(at) == before && double_.out.contains("Usunięto: 0. Pominięto: 4."),
+        "one file shown in two places is never deleted");
+  std::printf("lists           %d shells\n", shells);
+}
+
 struct Bench {
   QString base, server, script, pidFile, log;
   int number = 0;
@@ -202,6 +480,140 @@ bool isMounted(const QString &folder) {
 }
 bool alive(pid_t pid) { return pid > 0 && !::kill(pid, 0); }
 
+// Found through sshfs: every copy, no link, never half of the truth.
+void duplicates(Bench &b) {
+  const QString disk = b.server + "/duplikaty";
+  makeCopies(disk);
+  const QByteArray film("\0\0\0\x18" "ftypisom\0\0\2\0isommp41", 24);
+  b.mode("open");
+  auto setup = b.setup();
+  setup.probeMs = 100;
+  setup.slowMs = 100;
+  setup.deadMs = 60000;
+  auto link = std::make_unique<SftpLink>(setup);
+  b.listen(*link);
+  link->open(*SftpPlace::parse("jan@nas:" + disk));
+  check(until([&] { return !b.path.isEmpty(); }), "connected for duplicates");
+  const QString here = b.path;
+  const auto token = std::make_shared<std::atomic_bool>(false);
+  QElapsedTimer clock;
+  clock.start();
+  auto scan = FileOps::findDuplicates(here, token);
+  check(below(scan.groups, here) == copiesOnServer && scan.links == 4 &&
+            !scan.linksUnknown && !scan.unreadable && !scan.changed &&
+            scan.files == 7,
+        "copies on a server without its links");
+  check(clock.elapsed() < 3000, "a fresh listing needs no waiting");
+  for (const auto &group : std::as_const(scan.groups))
+    check(!group.video && group.md5 ==
+              QCryptographicHash::hash(read(disk + group.paths.first().mid(here.size())),
+                                       QCryptographicHash::Md5)
+                  .toHex(),
+          "their content is what is on the server");
+  // A favourite looked for there: the same rules.
+  Favorite wanted;
+  wanted.size = QFileInfo(disk + "/oryginaly/a.jpg").size();
+  wanted.md5 = QString::fromLatin1(
+      QCryptographicHash::hash(read(disk + "/oryginaly/a.jpg"),
+                               QCryptographicHash::Md5)
+          .toHex());
+  const auto met = FavoriteStore::find(wanted, here, token);
+  check(met.matches.size() == 6 && !met.limited &&
+            met.matches.contains(here + "/kopie/opis.txt") &&
+            !met.matches.join('|').contains("petla"),
+        "a favourite is found on a server without a loop");
+  // Looked at a moment ago: sshfs answers from memory, without the links.
+  for (const char *folder : {"", "/kopie", "/kopie/głębiej", "/oryginaly"})
+    QDir(here + folder).entryList();
+  scan = FileOps::findDuplicates(here, token);
+  check(below(scan.groups, here) == copiesOnServer && scan.links == 4 &&
+            !scan.linksUnknown,
+        "the same after the folder was looked at");
+  // An sshfs that never tells links: said so, and the loop still ends.
+  ServerFiles::blindForTest = true;
+  clock.start();
+  scan = FileOps::findDuplicates(here, token);
+  ServerFiles::blindForTest = false;
+  check(scan.linksUnknown && scan.links > 0 && scan.files < 40 &&
+            clock.elapsed() < 3000,
+        "a loop ends when links are not told");
+  for (const auto &group : copiesOnServer) {
+    bool held = false;
+    for (const auto &found : below(scan.groups, here))
+      held |= QSet<QString>(found).intersect(group) == group;
+    check(held, "every copy is still found");
+  }
+  // No access is told, not passed over.
+  if (::getuid()) {
+    ::chmod(QFile::encodeName(disk + "/kopie/głębiej").constData(), 0);
+    ::chmod(QFile::encodeName(disk + "/oryginaly/-b.jpg").constData(), 0);
+    scan = FileOps::findDuplicates(here, token);
+    check(scan.unreadable == 2 && scan.groups.size() == 1 &&
+              scan.groups.first().paths.size() == 3,
+          "what cannot be read is counted");
+    ::chmod(QFile::encodeName(disk + "/kopie/głębiej").constData(), 0700);
+    ::chmod(QFile::encodeName(disk + "/oryginaly/-b.jpg").constData(), 0600);
+  }
+  // Cancelled, and broken off at each stage: never a shorter list.
+  for (const char *name : {"/film.mp4", "/film (1).mp4"}) {
+    write(disk + name, film);
+    if (::truncate(QFile::encodeName(disk + name).constData(), 150 << 20))
+      std::abort();
+  }
+  const auto outcome = [&](const std::shared_ptr<std::atomic_bool> &stop,
+                           const Progress &progress) {
+    try {
+      const auto result = FileOps::findDuplicates(here, stop, progress);
+      return QString("found %1").arg(result.groups.size());
+    } catch (const std::exception &e) {
+      return QString::fromUtf8(e.what());
+    }
+  };
+  const auto stop = std::make_shared<std::atomic_bool>(false);
+  check(outcome(stop, [&](qint64, qint64 total) { stop->store(total > 0); }) ==
+            "Anulowano.",
+        "cancelled while files are read");
+  check(outcome(token, {}) == "found 3", "the film is found too");
+  const auto broken = [&](const QString &text) {
+    return text.startsWith("Połączenie z serwerem zostało przerwane");
+  };
+  QString text;
+  std::atomic_bool over{false};
+  const auto start = [&](const Progress &progress) {
+    over = false;
+    return std::thread([&, progress] {
+      text = outcome(token, progress);
+      over = true;
+    });
+  };
+  auto worker = start([&](qint64, qint64 total) {
+    if (total > 0)
+      ::kill(b.pid(), SIGKILL); // while the films are compared
+  });
+  check(until([&] { return over.load(); }), "a server that died ends the search");
+  worker.join();
+  check(broken(text), "and gives no list");
+  // Silent from the start; the link gives it up and connects again by itself.
+  check(until([&] { return link->state() == SftpLink::State::On &&
+                           alive(b.pid()) && isMounted(link->folder()); }),
+        "connected again");
+  link->close();
+  setup.deadMs = 300;
+  link = std::make_unique<SftpLink>(setup);
+  b.listen(*link);
+  link->open(*SftpPlace::parse("jan@nas:" + disk));
+  check(until([&] { return !b.path.isEmpty(); }), "connected with less patience");
+  ::kill(b.pid(), SIGSTOP);
+  worker = start({});
+  check(until([&] { return over.load(); }), "a silent server ends the search");
+  worker.join();
+  check(broken(text), "and gives no list either");
+  check(until([&] { return link->state() == SftpLink::State::On; }) &&
+            outcome(token, {}) == "found 3",
+        "a new search on the new connection finds everything");
+  link->close();
+  QDir(disk).removeRecursively();
+}
 void connecting(Bench &b) {
   b.mode("open");
   SftpLink link(b.setup());
@@ -571,6 +983,8 @@ int main(int argc, char **argv) {
       std::puts("sftp: all checks passed");
     return skipped ? 77 : 0;
   };
+  if (mounting)
+    lists(base);
   if (!mounting || !QFile::exists("/proc/self/mountinfo"))
     return finish(mounting ? "no list of mounted folders here" : nullptr);
   const Unmount atTheEnd{base};
@@ -655,6 +1069,7 @@ int main(int argc, char **argv) {
       {"questions", [&] { questions(b); }},
       {"silence", [&] { silence(b); }},
       {"giving up", [&] { givingUp(b); }},
+      {"duplicates", [&] { duplicates(b); }},
       {"other programs", [&] { otherPrograms(b, tools); }},
       {"leaks", [&] { leaks(b); }}};
   for (const auto &[name, run] : parts) {

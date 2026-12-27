@@ -299,7 +299,9 @@ To see what is missing without installing anything:
   no usable trash, the file stays where it is. Folders are never moved.
 - Finds duplicate photos and videos by their content, whatever their names.
   Copies are chosen in a list with thumbnails and go to the trash after one
-  question; one copy of each always stays.
+  question; one copy of each always stays. The groups can be exported as a
+  list. In a folder on an SSH server nothing is ever deleted: there the list
+  is also a shell script that the owner can run on the server, first as a test.
 - Browses photos and videos on an SSH server (SFTP) with `Ctrl+Alt+U`, read
   only. It uses the keys and settings from `~/.ssh`, asks for a password when
   needed and never saves it. Needs the optional packages `sshfs` and `ssh`
