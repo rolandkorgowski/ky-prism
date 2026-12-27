@@ -84,8 +84,12 @@ w telefonie: siatka kafelków HEVC 512×512, 8 bitów, 4:2:0.
   z telefonu.
 
 Wniosek: gdyby to robić, to przez FFmpeg na rdzeniach, bo działa tak samo na
-AMD i Intelu, a libheif zostaje dla wszystkiego, co nietypowe. Dla AVIF szybszy
-dekoder dav1d jest w pakiecie `libheif-plugin-dav1d` i libheif wybiera go sam.
+AMD i Intelu, a libheif zostaje dla wszystkiego, co nietypowe.
+
+AVIF przyspieszył bez zmian w programie: z pakietem `libheif-plugin-dav1d`
+libheif sam wybiera szybszy dekoder. 12 Mpx: 107 ms zamiast 250 ms, miniatura
+113 ms zamiast 255 ms, piksele identyczne. Instalator proponuje go na Ubuntu
+i Debianie.
 
 ## Bez karty NVIDIA (AMD, Intel, grafika zintegrowana)
 

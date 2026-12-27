@@ -2,6 +2,14 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.26.1 — szybsze zdjęcia AVIF na Ubuntu i Debianie
+
+- Instalator proponuje pakiet `libheif-plugin-dav1d`. libheif sam wybiera
+  wtedy szybszy dekoder: AVIF 12 Mpx otwiera się 107 ms zamiast 250 ms,
+  miniatura 113 ms zamiast 255 ms. Piksele są identyczne. Kod programu jest bez
+  zmian. Pakiet jest opcjonalny; system, który go nie ma, pomija go.
+- `docs/NVIDIA.md`: próba szybszego odczytu HEIC poza programem i jej wyniki.
+
 ## 0.26.0 — gotowy program dla systemu, odporność na inne wersje GCC
 
 Skrypt `./run.sh`:

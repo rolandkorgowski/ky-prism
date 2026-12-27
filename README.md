@@ -238,7 +238,8 @@ To see what is missing without installing anything:
   others via LibRaw), with ICC colour management. HEIC and AVIF are decoded
   by libheif: HEIC needs its libde265 plugin (Ubuntu/Debian package
   `libheif-plugin-libde265`, installed by `./run.sh install` on a fresh
-  system), AVIF needs dav1d or aom.
+  system), AVIF needs dav1d (faster, `libheif-plugin-dav1d`, offered by the
+  installer) or aom.
 - Videos (MP4, MOV, M4V, MPEG, MKV, WebM, AVI, WMV, 3GP) next to the photos:
   the library shows a frame with ▶ and the duration, ← / → walk photos and
   videos alike, and a video plays in the window with ky-prism's own player:

@@ -57,9 +57,11 @@ PACKAGES = {
                 'desktop-file-utils', 'xdg-utils'],
 }
 
-# HEIC and AVIF photos: a module of libvips in a package of its own on Fedora
-# and Enterprise Linux. libvips only suggests it, and weak dependencies are off.
-PHOTO_PACKAGES = {'fedora': ['vips-heif'], 'rhel': ['vips-heif']}
+# HEIC and AVIF photos. Fedora and Enterprise Linux: a module of libvips in a
+# package of its own, only suggested, and weak dependencies are off. Debian and
+# Ubuntu: a faster decoder of AVIF (12 Mpx in 107 ms instead of 250); libheif
+# prefers it by itself.
+PHOTO_PACKAGES = {'fedora': ['vips-heif'], 'rhel': ['vips-heif'], 'debian': ['libheif-plugin-dav1d']}
 
 # Films decoded by AMD's and Intel's graphics: the VA-API driver, by the maker
 # of the graphics (Intel: new and old models). Without it the processor decodes
@@ -76,7 +78,7 @@ GRAPHICS_MAKERS = {'0x1002': 'AMD', '0x8086': 'Intel', '0x10de': 'NVIDIA'}
 # (their packages are written down when it is built) and these.
 RUNTIME_PACKAGES = {
     'arch': ['libheif', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
-    'debian': ['libheif-plugin-libde265', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
+    'debian': ['libheif-plugin-libde265', 'libheif-plugin-dav1d', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
     'fedora': ['vips-heif', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
     'rhel': ['vips-heif', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
     'freebsd': ['desktop-file-utils', 'xdg-utils'],

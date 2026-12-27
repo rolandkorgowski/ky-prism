@@ -50,7 +50,7 @@ class Packaging(unittest.TestCase):
    for command in ['ky-prism','omarchy-prism']:
     version=subprocess.run([str(home/'.local/bin'/command),'--version'],env=launch_env,capture_output=True,text=True,timeout=10)
     self.assertEqual(version.returncode,0,version.stderr)
-    self.assertEqual(version.stdout.strip(),'ky-prism 0.26.0')
+    self.assertEqual(version.stdout.strip(),'ky-prism 0.26.1')
    self.assertIn('Name=ky-prism',desktop)
    self.assertIn('NoDisplay=true',(home/'.local/share/applications/omarchy-prism.desktop').read_text())
    self.assertIn('-- existing',config.read_text());self.assertEqual(config.read_text().count('require("hypr.prism")'),1)
@@ -299,7 +299,7 @@ class NewIntegration(unittest.TestCase):
   spec=importlib.util.spec_from_file_location('dependencies_photo',ROOT/'dependencies.py');d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
   d.installed=lambda kind,names:set();d.available=lambda kind,names,cached=False:list(names)
   self.assertEqual(d.photo_plan('fedora')[-1],'vips-heif')
-  self.assertIsNone(d.photo_plan('arch'))
+  self.assertIsNone(d.photo_plan('arch'));self.assertEqual(d.photo_plan('debian')[-1],'libheif-plugin-dav1d')
   d.installed=lambda kind,names:set(names);self.assertIsNone(d.photo_plan('fedora'))
   d.installed=lambda kind,names:set();d.available=lambda kind,names,cached=False:[];self.assertIsNone(d.photo_plan('rhel'))
 

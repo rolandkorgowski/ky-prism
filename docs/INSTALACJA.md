@@ -307,8 +307,8 @@ W każdej paczce są `KOPIA.txt` (co zawiera, z jakiego systemu) i
 Na docelowym komputerze lub koncie:
 
 ```sh
-tar xzf ky-prism-0.26.0-przeniesienie.tar.gz
-cd ky-prism-0.26.0
+tar xzf ky-prism-0.26.1-przeniesienie.tar.gz
+cd ky-prism-0.26.1
 ./run.sh
 ```
 
@@ -330,7 +330,7 @@ kompilację.
 
 Program jest kompilowany od zera w osobnym katalogu (`build-binarka/`),
 sprawdzany testami bez okna i pakowany razem ze źródłami. Powstaje na przykład
-`dist/ky-prism-0.26.0-ubuntu-26.04-x86_64.tar.gz` i plik `.sha256`. W paczce nie
+`dist/ky-prism-0.26.1-ubuntu-26.04-x86_64.tar.gz` i plik `.sha256`. W paczce nie
 ma ustawień ani historii git, więc można ją przekazać innym.
 
 Binarka pasuje do systemu, na którym powstała: tej samej nazwy, wersji
