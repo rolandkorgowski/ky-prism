@@ -2,6 +2,75 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.26.0 — gotowy program dla systemu, odporność na inne wersje GCC
+
+Skrypt `./run.sh`:
+
+- `./run.sh binarka` buduje gotowy program dla systemu, na którym działa:
+  kompilacja od zera, testy bez okna i paczka w `dist/`. Podaje wymaganą wersję
+  glibc, libstdc++ i Qt, biblioteki oraz pakiety, z których pochodzą. Na innym
+  komputerze z tym samym systemem `./run.sh install` instaluje ją bez
+  kompilacji i doinstalowuje brakujące pakiety. Najpierw uruchamia program na
+  próbę; gdy coś nie pasuje, mówi co i kompiluje na miejscu.
+- Instalacja nie kończy się już błędem, gdy nowy kompilator odrzuci coś, czego
+  się nie instaluje. Gdy odrzuci sam program, skrypt próbuje innego
+  zainstalowanego kompilatora.
+- Dekoder NVIDIA jest pomijany tylko wtedy, gdy to on się nie kompiluje.
+  Wcześniej tracił go każdy, u kogo zawiodło cokolwiek.
+- `export --konto` zawsze kompiluje bieżące źródła i nie zatrzymuje się na
+  ostrzeżeniach. Wcześniej mógł spakować starszy program pod nowym numerem.
+- Fedora i RHEL: doinstalowywany jest `vips-heif`. Bez niego libvips nie otwiera
+  tam zdjęć HEIC i AVIF.
+- Komunikaty błędów skryptu nie zawierają zmiennych środowiska użytkownika.
+
+Kompilacja:
+
+- Starszy GCC na nowszym systemie (`CXX=g++-13`, czyli nasza własna podpowiedź)
+  nie potrafił połączyć programu, bo Qt z systemu potrzebuje nowszej biblioteki
+  C++. Teraz łączy, a program i tak działa z biblioteką systemową.
+- Clang nie wymaga już osobnego pakietu OpenMP.
+- Usunięte ostrzeżenie GCC 12 (`sftp_link.cpp`) i funkcja, którą Qt wycofuje
+  (`QImage::mirrored`).
+
+Karty AMD, Intel i grafika zintegrowana:
+
+- Stopka nazywa to, co naprawdę rysuje: karta NVIDIA, grafika AMD, grafika
+  Intel albo procesor. Dotąd na każdym komputerze bez NVIDII radziła sprawdzić
+  wybór karty.
+- Grafika wbudowana w procesor bierze pamięć z RAM, więc zdjęcie trzyma na
+  niej najwyżej jedną szesnastą RAM (od 256 do 768 MiB). Karta NVIDIA ma jak
+  dotąd 768 MiB.
+- Instalator na komputerze z grafiką AMD lub Intel proponuje sterownik VA-API,
+  dzięki któremu filmy dekoduje karta. Brak pakietu niczego nie przerywa.
+- Gdy sterownik karty (NVIDIA, AMD albo Intel) zawiedzie przy filmie, nasz
+  odtwarzacz gra ten sam film dalej od tego samego miejsca, dekodując go
+  procesorem. Wcześniej kończył się błędem. Po dwóch filmach z rzędu, których
+  karta w ogóle nie otworzyła, program nie próbuje jej już do końca pracy.
+  Test: celowo zepsuty „dekoder sprzętowy” (`video_player`), z kartą i bez
+  niej, także pod AddressSanitizer.
+- Test `video_player` daje zamkniętym potokom do 2 s na zwolnienie. Robią to
+  wątki GStreamera kilka milisekund po zatrzymaniu, więc test, który pytał od
+  razu, czasem zgłaszał błąd także przy zwykłych filmach.
+- `docs/NVIDIA.md`: co karta NVIDIA robi w programie, co sprawdzono i dlaczego
+  coś wybrano albo odrzucono.
+
+Sprawdzone:
+
+- Cały projekt skompilowany od zera przez GCC 12, 13, 15 i 16 oraz Clang
+  18 i 21; na pięciu z nich 42 testy bez okna (cztery pominięte, bo te
+  kompilacje były bez dekodera NVIDIA). GCC 16 także przy `-O2`.
+- Wersje funkcji, których używa program, porównane z listami bibliotek: GTK
+  4.12, Qt 6.4, GStreamer 1.20 i glibc 2.38 wystarczają, a nowsze funkcje są
+  osłonięte warunkiem wersji.
+- Poza jedną funkcją, włączaną po sprawdzeniu procesora, program nie zawiera
+  instrukcji AVX, więc działa na każdym 64-bitowym procesorze AMD i Intel.
+- Testy rysowania na sterowniku Mesa bez karty (`llvmpipe`).
+- Kopia z `publication/` znowu się kompiluje; jej lista plików nie miała druku
+  i odtwarzacza. Pilnuje tego test.
+
+Nie sprawdzono: kompilacji na Fedorze, Debianie, Arch, RHEL, FreeBSD ani
+OpenBSD, GCC 11 i 14, a także prawdziwej karty AMD i Intel.
+
 ## 0.25.0 — duplikaty na serwerze i eksport listy
 
 - „Znajdź duplikaty” działa w folderze na serwerze SSH. W 0.24.0 wynik bywał

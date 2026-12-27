@@ -205,6 +205,10 @@ The previous version is backed up before every installation, in
   operating system. It contains the sources, the git history and your
   settings, and the program is compiled there. **`export --konto`** also
   includes the ready program, for another account on the same system.
+- **`./run.sh binarka`** makes a package with a ready program for the system it
+  runs on, without your settings. Another computer with the same system
+  installs it without compiling: `./run.sh install` checks glibc and every
+  library first, adds missing packages, and compiles only when it does not fit.
 
 On the target, unpack the package and run `./run.sh`. It shows what it will
 do, asks, then restores the settings and installs ky-prism. Every package

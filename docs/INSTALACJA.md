@@ -11,11 +11,24 @@ Obsługiwane systemy: Ubuntu 24.04 i 26.04, Debian 13, Fedora 40+, RHEL 10
 (także AlmaLinux, Rocky Linux i CentOS Stream 10), Arch Linux i pochodne
 (Omarchy, Manjaro, EndeavourOS), FreeBSD 14/15, OpenBSD 7.6+ (także 8.0).
 Wymagane: GTK ≥ 4.12, Qt ≥ 6.4, libvips, LibRaw, OpenGL lub OpenGL ES oraz
-GCC 11 albo Clang 16 lub nowszy. Ostrzeżenia nowszych kompilatorów nigdy nie
-zatrzymują instalacji. Innym kompilatorem niż systemowy:
-`CXX=g++-13 ./run.sh install`. Gdy kompilator NVIDII nie przyjmuje systemowego
-GCC (za nowe), instalator sam szuka starszego (`g++-15` … `g++-11`), a bez
-niego instaluje program bez dekodera NVIDII.
+GCC 11 albo Clang 16 lub nowszy.
+
+**Gdy kompilator jest nowszy od programu** (Arch, Omarchy i Fedora
+aktualizują GCC najszybciej), `./run.sh install` radzi sobie sam, po kolei:
+
+1. Ostrzeżenia kompilatora nigdy nie zatrzymują instalacji.
+2. Gdy kompilator NVIDII nie przyjmuje systemowego GCC, instalator szuka
+   starszego (`g++-15` … `g++-11`). Bez niego program działa bez dekodera NVIDII.
+3. Gdy nie kompiluje się coś, czego się nie instaluje (poprzednie okno Qt,
+   program testowy), instalator to pomija. Testy pilnujące plików użytkownika
+   muszą przejść zawsze.
+4. Gdy nie kompiluje się sam program, instalator próbuje innego
+   zainstalowanego kompilatora: starszego GCC, na końcu Clang.
+
+Kompilator można też wskazać: `CXX=clang++ ./run.sh install`. Na Arch
+i Omarchy zapasowy kompilator to `sudo pacman -S clang`, na Ubuntu i Debianie
+`sudo apt install clang`, a na Fedorze i RHEL `sudo dnf install clang`.
+Biblioteki systemu mogą być zbudowane nowszym GCC niż wskazany.
 
 ## 1. Przygotowanie systemu (raz)
 
@@ -75,8 +88,18 @@ Dekodery NVIDIA (NVDEC) są w `gstreamer1.0-plugins-bad` / `gst-plugins-bad-libs
 nie ma.
 
 Na kartach AMD i Intel filmy dekoduje VA-API (wtyczka `va` z tych samych
-pakietów, wybierana sama). Potrzebny jest sterownik VA-API: na Ubuntu z kartą
-AMD pakiet `mesa-va-drivers`. Bez niego filmy dekoduje procesor.
+pakietów, wybierana sama). Potrzebny jest sterownik VA-API; instalator
+rozpoznaje kartę i go proponuje. Bez niego filmy dekoduje procesor.
+
+| System | AMD | Intel |
+| --- | --- | --- |
+| Ubuntu, Debian | `mesa-va-drivers` | `intel-media-va-driver`, starsze układy `i965-va-driver` |
+| Arch, Omarchy | jest w `mesa` | `intel-media-driver`, starsze układy `libva-intel-driver` |
+| Fedora | `mesa-va-drivers`; H.264 i HEVC z RPM Fusion (`mesa-va-drivers-freeworld`) | z RPM Fusion (`intel-media-driver`) |
+| FreeBSD | jest w `mesa-dri` | `libva-intel-media-driver`, starsze układy `libva-intel-driver` |
+
+Na laptopie z dwiema kartami bez NVIDII drugą wybiera
+`DRI_PRIME=1 ky-prism`. Szczegóły o kartach NVIDIA: [NVIDIA.md](NVIDIA.md).
 
 ### Zdjęcia z serwera SSH (SFTP): pakiety opcjonalne
 
@@ -284,8 +307,8 @@ W każdej paczce są `KOPIA.txt` (co zawiera, z jakiego systemu) i
 Na docelowym komputerze lub koncie:
 
 ```sh
-tar xzf ky-prism-0.25.0-przeniesienie.tar.gz
-cd ky-prism-0.25.0
+tar xzf ky-prism-0.26.0-przeniesienie.tar.gz
+cd ky-prism-0.26.0
 ./run.sh
 ```
 
@@ -297,6 +320,39 @@ Gotowy program z paczki `--konto` instaluje się tylko wtedy, gdy system,
 wersja i biblioteki się zgadzają. W innym wypadku `./run.sh install`
 kompiluje ky-prism na miejscu. `./run.sh install --kompiluj` wymusza
 kompilację.
+
+### Gotowy program dla jednego systemu — `./run.sh binarka`
+
+```sh
+./run.sh binarka              # paczka w dist/
+./run.sh binarka /inny/katalog
+```
+
+Program jest kompilowany od zera w osobnym katalogu (`build-binarka/`),
+sprawdzany testami bez okna i pakowany razem ze źródłami. Powstaje na przykład
+`dist/ky-prism-0.26.0-ubuntu-26.04-x86_64.tar.gz` i plik `.sha256`. W paczce nie
+ma ustawień ani historii git, więc można ją przekazać innym.
+
+Binarka pasuje do systemu, na którym powstała: tej samej nazwy, wersji
+i architektury. Paczkę dla Fedory robi się więc na Fedorze, a dla FreeBSD na
+FreeBSD. Procesor może być inny: flagi z otoczenia (`CXXFLAGS`,
+`-march=native`) są pomijane, a szybsze instrukcje program wybiera po starcie.
+
+Skrypt wypisuje, czego program potrzebuje, i zapisuje to w `KOPIA.txt`: wersję
+glibc, libstdc++ i Qt, biblioteki oraz pakiety, z których pochodzą.
+
+Na drugim komputerze wystarczy rozpakować paczkę i uruchomić
+`./run.sh install`. Skrypt:
+
+- porównuje system i sumę kontrolną programu,
+- uruchamia program na próbę: system musi znaleźć każdą bibliotekę i każdą
+  funkcję w potrzebnej wersji,
+- doinstalowuje brakujące pakiety (z `--bez-roota` tylko podaje polecenie),
+- a gdy coś nadal nie pasuje, mówi co i kompiluje program na miejscu.
+
+Na Arch, Omarchy i innych systemach bez numeru wersji starsza paczka może po
+aktualizacji przestać pasować. Wtedy program po prostu skompiluje się na
+miejscu.
 
 Historię git z paczki odtworzysz poleceniem
 `git clone ky-prism.git.bundle ky-prism`.

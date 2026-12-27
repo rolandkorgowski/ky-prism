@@ -16,6 +16,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include <functional>
 #include <map>
 #include <random>
+#include <tuple>
 #include <vector>
 #ifdef PRISM_HAVE_GSTREAMER
 #include <gst/gst.h>
@@ -49,6 +51,73 @@ bool decodes(const char *caps) {
   return false;
 #endif
 }
+#ifdef PRISM_HAVE_GSTREAMER
+// A card with a broken driver: GStreamer prefers this decoder of H.264, it
+// shows `goodFrames` grey frames and then fails.
+std::atomic_int goodFrames{0}, brokenUses{0};
+struct Broken {
+  GstElement parent;
+  GstPad *out;
+  int frames;
+};
+struct BrokenClass {
+  GstElementClass parent;
+};
+G_DEFINE_TYPE(Broken, broken, GST_TYPE_ELEMENT)
+GstFlowReturn brokenChain(GstPad *, GstObject *parent, GstBuffer *buffer) {
+  auto *self = reinterpret_cast<Broken *>(parent);
+  const GstClockTime pts = GST_BUFFER_PTS(buffer), length = GST_BUFFER_DURATION(buffer);
+  gst_buffer_unref(buffer);
+  if (!self->frames)
+    ++brokenUses;
+  if (self->frames++ >= goodFrames) {
+    GST_ELEMENT_ERROR(self, STREAM, DECODE, ("broken driver"), (nullptr));
+    return GST_FLOW_ERROR;
+  }
+  constexpr gsize size = 320 * 180 * 3 / 2;
+  GstBuffer *grey = gst_buffer_new_allocate(nullptr, size, nullptr);
+  gst_buffer_memset(grey, 0, 128, size);
+  GST_BUFFER_PTS(grey) = pts;
+  GST_BUFFER_DURATION(grey) = length;
+  return gst_pad_push(self->out, grey);
+}
+gboolean brokenEvent(GstPad *pad, GstObject *parent, GstEvent *event) {
+  if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+    return gst_pad_event_default(pad, parent, event);
+  gst_event_unref(event);
+  GstCaps *caps = gst_caps_from_string("video/x-raw,format=NV12,width=320,height=180,"
+                                       "framerate=30/1,pixel-aspect-ratio=1/1");
+  const gboolean ok = gst_pad_push_event(reinterpret_cast<Broken *>(parent)->out,
+                                         gst_event_new_caps(caps));
+  gst_caps_unref(caps);
+  return ok;
+}
+void broken_init(Broken *self) {
+  auto *klass = GST_ELEMENT_GET_CLASS(self);
+  GstPad *in = gst_pad_new_from_template(gst_element_class_get_pad_template(klass, "sink"),
+                                         "sink");
+  gst_pad_set_chain_function(in, brokenChain);
+  gst_pad_set_event_function(in, brokenEvent);
+  gst_element_add_pad(GST_ELEMENT(self), in);
+  self->out = gst_pad_new_from_template(gst_element_class_get_pad_template(klass, "src"),
+                                        "src");
+  gst_element_add_pad(GST_ELEMENT(self), self->out);
+  self->frames = 0;
+}
+void broken_class_init(BrokenClass *klass) {
+  auto *element = GST_ELEMENT_CLASS(klass);
+  gst_element_class_set_static_metadata(element, "Broken", "Codec/Decoder/Video/Hardware",
+                                        "Fails", "ky-prism");
+  for (const auto &[name, direction, text] :
+       {std::tuple{"sink", GST_PAD_SINK, "video/x-h264"},
+        std::tuple{"src", GST_PAD_SRC, "video/x-raw,format=NV12"}}) {
+    GstCaps *caps = gst_caps_from_string(text);
+    gst_element_class_add_pad_template(
+        element, gst_pad_template_new(name, direction, GST_PAD_ALWAYS, caps));
+    gst_caps_unref(caps);
+  }
+}
+#endif
 int failures = 0;
 void check(bool ok, const QString &what) {
   if (!ok) {
@@ -740,6 +809,7 @@ int main() {
     check(!player.isOpen(), "broken: closed");
   }
   check(VideoPlayer::drain(10000), "single videos stop within 10 s");
+  pump(2000, [] { return VideoPlayer::livePipelines() == 0; });
   check(VideoPlayer::livePipelines() == 0,
         QString("single videos: %1 pipeline(s) left").arg(VideoPlayer::livePipelines()));
 
@@ -808,6 +878,60 @@ int main() {
   std::printf("%d cycles, threads %d → %d, descriptors %d → %d, frames in %d of %d\n",
               cycles, total(before), total(after), fdsBefore, descriptors(), shown,
               longDwells);
+#ifdef PRISM_HAVE_GSTREAMER
+  { // The card's driver fails: the processor goes on with the film.
+    check(gst_element_register(nullptr, "prismbrokendec", 1000, broken_get_type()),
+          "broken driver: registered");
+    VideoPlayer::Options silent;
+    silent.silentAudio = true;
+    // Plays or pauses `moving`; returns how many times it met the driver.
+    const auto film = [&](const char *what, int good, bool play, qint64 past) {
+      goodFrames = good;
+      const int before = brokenUses;
+      VideoPlayer broken;
+      int frames = 0, prepared = 0;
+      qint64 position = -1;
+      QString error;
+      broken.frame = [&](GdkTexture *, qint64 us) {
+        ++frames;
+        position = us;
+      };
+      broken.prepared = [&] { ++prepared; };
+      broken.failed = [&](const QString &text) { error = text; };
+      broken.open(moving, silent);
+      if (play)
+        broken.play();
+      const QString name = QString("broken driver, %1: ").arg(what);
+      check(pump(15000, [&] {
+              return !error.isEmpty() || (broken.isPrepared() && frames > 0 && position >= past &&
+                                          !broken.pipelineInfo().contains("prismbroken"));
+            }) && error.isEmpty(),
+            name + "goes on (" + error + QString("; %1 µs)").arg(position));
+      check(prepared == 1, name + QString("announced %1 times").arg(prepared));
+      check(broken.playing() == play, name + "plays or stays paused as before");
+      check(broken.durationUs() > 3800000 && broken.seekable(), name + "length and seeking");
+      if (play) {
+        broken.seek(3000000);
+        check(pump(5000, [&] { return position >= 3000000; }) && error.isEmpty(),
+              name + "seeks afterwards");
+      }
+      return brokenUses - before;
+    };
+    check(film("at once", 0, true, 300000) == 1, "broken driver: tried once per film");
+    check(film("in the middle", 25, true, 1500000) == 1, "broken driver: once in the middle");
+    check(film("paused", 0, false, 0) == 1, "broken driver: tried again after it had worked");
+    check(film("again", 0, true, 300000) == 1, "broken driver: the second film in a row");
+    check(film("given up", 0, true, 300000) == 0, "broken driver: later films do not wait for it");
+    const bool stopped = VideoPlayer::drain(10000);
+    // GStreamer's own threads let go of a stopped pipeline a moment later.
+    pump(2000, [] { return VideoPlayer::livePipelines() == 0; });
+    check(stopped && VideoPlayer::livePipelines() == 0 && VideoPlayer::stuckPipelines() == 0,
+          QString("broken driver: nothing left (stopped %1, %2 alive, %3 stuck)")
+              .arg(stopped)
+              .arg(VideoPlayer::livePipelines())
+              .arg(VideoPlayer::stuckPipelines()));
+  }
+#endif
   if (failures) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

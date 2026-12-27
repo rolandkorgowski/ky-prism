@@ -1,5 +1,6 @@
 // Interface-opacity preference: parsing, defaults and atomic persistence.
 #include "settings.h"
+#include "gpu_name.h"
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -7,6 +8,7 @@
 #include <QTemporaryDir>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 static void check(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
@@ -98,6 +100,31 @@ int main() {
     check(alphaFor(100) == 1.0 && alphaFor(0) == 0.0 && alphaFor(50) == 0.5 &&
               alphaFor(250) == 1.0,
           "alpha mapping");
+    {
+      // Names as the drivers of these makers write them.
+      using GpuName::Kind;
+      const std::pair<const char *, Kind> names[] = {
+          {"NVIDIA Corporation • NVIDIA GeForce RTX 4070/PCIe/SSE2", Kind::Nvidia},
+          {"AMD • AMD Radeon RX 6600 (radeonsi, navi23, LLVM 19.1.1, DRM 3.61)", Kind::Amd},
+          {"AMD • AMD Radeon Graphics (radeonsi, renoir, LLVM 19.1.1)", Kind::Amd},
+          {"X.Org • AMD RAVEN (DRM 3.42.0, LLVM 12.0.0)", Kind::Amd},
+          {"Intel • Mesa Intel(R) UHD Graphics 770 (ADL-S GT1)", Kind::Intel},
+          {"Intel • Mesa Intel(R) Arc(tm) A770 Graphics (DG2)", Kind::Intel},
+          {"Mesa • llvmpipe (LLVM 22.1.2, 256 bits)", Kind::Software},
+          {"CPU", Kind::Software},
+          {"Mesa • virgl (AMD Radeon Graphics)", Kind::Amd},
+          {"Broadcom • V3D 7.1.7.0", Kind::Other}};
+      for (const auto &[name, kind] : names)
+        check(GpuName::kind(QString::fromUtf8(name)) == kind, name);
+      const quint64 mib = 1024 * 1024;
+      const qint64 gib = 1024 * 1024; // in KiB
+      check(GpuName::textureLimit(Kind::Nvidia, 4 * gib) == 768 * mib &&
+                GpuName::textureLimit(Kind::Amd, 0) == 768 * mib &&
+                GpuName::textureLimit(Kind::Amd, 64 * gib) == 768 * mib &&
+                GpuName::textureLimit(Kind::Intel, 8 * gib) == 512 * mib &&
+                GpuName::textureLimit(Kind::Intel, 2 * gib) == 256 * mib,
+            "textures in shared memory");
+    }
     std::cout << "gtk settings: ok\n";
     return 0;
   } catch (const std::exception &e) {

@@ -10,21 +10,25 @@ def digest(path):
     with path.open('rb') as f:
         for block in iter(lambda: f.read(1024*1024), b''): h.update(block)
     return h.hexdigest()
+# `./run.sh binarka` builds in a folder of its own and says so.
+def build_dir():
+    return Path(os.environ.get('PRISM_BUILD_DIR') or ROOT/'build')
 # `install --prebuilt` installs the program shipped in prebuilt/ (export for
 # another account of the same system) instead of build/.
-BINARY = ROOT/'build/ky-prism'
-def nvjpeg_artifact():
-    metadata=ROOT/'build/nvjpeg-build.json'
+BINARY = build_dir()/'ky-prism'
+def nvjpeg_artifact(build=None):
+    build=build or build_dir()
+    metadata=build/'nvjpeg-build.json'
     if metadata.is_file():
         if not json.loads(metadata.read_text()).get('enabled'): return None
-        module=ROOT/'build/libprism_nvjpeg.so'
+        module=build/'libprism_nvjpeg.so'
         if not module.is_file(): raise ValueError('Brakuje zbudowanego modułu nvJPEG')
         return module
     module=ROOT/'prebuilt/libprism_nvjpeg.so'
     return module if module.is_file() else None
-def nvjpeg_metadata():
-    for name in ('build/nvjpeg-build.json','prebuilt/nvjpeg-build.json'):
-        path=ROOT/name
+def nvjpeg_metadata(build=None):
+    for folder in (build or build_dir(),ROOT/'prebuilt'):
+        path=folder/'nvjpeg-build.json'
         if path.is_file(): return path
     return None
 def source_files(root=None):

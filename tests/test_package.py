@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
+BUILD=Path(os.environ.get('PRISM_BUILD_DIR') or ROOT/'build') # ./run.sh binarka has its own
 def isolated(home,**extra):
  """Environment of a throw-away account. Snap terminals (e.g. Alacritty) export
  XDG_*_HOME as absolute paths into the real home: a new HOME alone would still
@@ -31,7 +32,7 @@ class Packaging(unittest.TestCase):
    shell=home/'.config/omarchy/shell.json';shell.parent.mkdir(parents=True,exist_ok=True)
    shell.write_text(json.dumps({'bar':{'layout':{'left':[{'id':'kylen.menu'},{'id':'kylen.files-dolphin'},{'id':'clock'}],'right':[{'id':'sound'}]}}}))
    run('install');run('verify')
-   if (ROOT/'build/nvjpeg-build.json').is_file() and json.loads((ROOT/'build/nvjpeg-build.json').read_text()).get('enabled'):self.assertTrue((home/'.local/share/omarchy-prism/lib/libprism_nvjpeg.so').is_file())
+   if (BUILD/'nvjpeg-build.json').is_file() and json.loads((BUILD/'nvjpeg-build.json').read_text()).get('enabled'):self.assertTrue((home/'.local/share/omarchy-prism/lib/libprism_nvjpeg.so').is_file())
    layout=json.loads(shell.read_text())['bar']['layout']
    self.assertEqual([r['id'] for r in layout['left']],['kylen.menu','kylen.files-dolphin','kylen.prism','kylen.prism-terminal','kylen.prism-chrome','clock'])
    self.assertEqual(layout['right'],[{'id':'sound'}])
@@ -49,7 +50,7 @@ class Packaging(unittest.TestCase):
    for command in ['ky-prism','omarchy-prism']:
     version=subprocess.run([str(home/'.local/bin'/command),'--version'],env=launch_env,capture_output=True,text=True,timeout=10)
     self.assertEqual(version.returncode,0,version.stderr)
-    self.assertEqual(version.stdout.strip(),'ky-prism 0.25.0')
+    self.assertEqual(version.stdout.strip(),'ky-prism 0.26.0')
    self.assertIn('Name=ky-prism',desktop)
    self.assertIn('NoDisplay=true',(home/'.local/share/applications/omarchy-prism.desktop').read_text())
    self.assertIn('-- existing',config.read_text());self.assertEqual(config.read_text().count('require("hypr.prism")'),1)
@@ -74,8 +75,8 @@ class Packaging(unittest.TestCase):
    with tarfile.open(archive) as tar:tar.extractall(extracted,filter='data')
    bundle=extracted/top;(bundle/'build').mkdir()
    import shutil
-   shutil.copy2(ROOT/'build/ky-prism',bundle/'build/ky-prism')
-   restored=Path(tmp)/'restored';restored.mkdir();restore_env=dict(env,HOME=str(restored),PRISM_BACKUP_DIR=str(Path(tmp)/'b2'))
+   shutil.copy2(BUILD/'ky-prism',bundle/'build/ky-prism')
+   restored=Path(tmp)/'restored';restored.mkdir();restore_env=dict(env,HOME=str(restored),PRISM_BACKUP_DIR=str(Path(tmp)/'b2'));restore_env.pop('PRISM_BUILD_DIR',None)
    for args in [[str(bundle/'prismctl.py'),'import'],[str(bundle/'package.py'),'install'],[str(restored/'.local/share/omarchy-prism/source/package.py'),'check-source']]:
     result=subprocess.run(['python3','-B',*args],env=restore_env,capture_output=True,text=True)
     self.assertEqual(result.returncode,0,result.stderr)
@@ -202,7 +203,7 @@ class NewIntegration(unittest.TestCase):
   def install(answers,missing,tty=True,code=0,elevate=None,home=None):
    calls,out=[],io.StringIO()
    def fake_run(argv,**kwargs):calls.append(argv);return subprocess.CompletedProcess(argv,code)
-   with patch.object(module,'family',return_value='debian'),patch.object(module,'missing',return_value=[]),\
+   with patch.object(module,'family',return_value='debian'),patch.object(module,'extras',return_value=[]),patch.object(module,'missing',return_value=[]),\
         patch.object(module,'video_missing',return_value=[]),patch.object(module,'remote_missing',side_effect=missing),\
         patch.object(module,'remote_plan',return_value=command),patch.object(module.os,'geteuid',return_value=1000),\
         patch.object(module,'privilege',side_effect=elevate,return_value=['sudo']),patch.object(module.sys.stdin,'isatty',return_value=tty),\
@@ -236,7 +237,7 @@ class NewIntegration(unittest.TestCase):
   video=['apt-get','install','--no-install-recommends','ffmpeg']
   for action,expected in [('check',None),('install',None)]:
    calls.clear();out=io.StringIO()
-   with patch.object(module,'family',return_value='debian'),patch.object(module,'missing',return_value=[]),\
+   with patch.object(module,'family',return_value='debian'),patch.object(module,'extras',return_value=[]),patch.object(module,'missing',return_value=[]),\
         patch.object(module,'remote_missing',return_value=[]),patch.object(module,'video_missing',return_value=['ffmpeg']),patch.object(module,'video_plan',return_value=video),\
         patch.object(module,'privilege',return_value=['sudo']),patch.object(module.os,'geteuid',return_value=1000),\
         patch.object(module.subprocess,'run',side_effect=fake_run),patch.object(sys,'argv',['dependencies.py',action]),\
@@ -257,13 +258,51 @@ class NewIntegration(unittest.TestCase):
        patch.object(module,'rhel_repos_missing',return_value=['EPEL','Remi-safe']),patch.object(module,'rhel_major',return_value='10'),\
        patch.object(module,'os_release',return_value={'ID':'rhel','VERSION_ID':'10.1'}),\
        patch.object(module,'remote_missing',return_value=[]),patch.object(module,'video_missing',return_value=[]),patch.object(module,'privilege',return_value=['sudo']),\
-       patch.object(module,'setup_rhel') as setup,patch.object(module.subprocess,'run') as run,\
+       patch.object(module,'extras',return_value=[]),patch.object(module,'setup_rhel') as setup,patch.object(module.subprocess,'run') as run,\
        patch.object(module.os,'geteuid',return_value=1000),patch.object(sys,'argv',['dependencies.py','install']),\
        contextlib.redirect_stdout(out):
    with self.assertRaises(RuntimeError) as stop:module.main()
   self.assertIn('--repozytoria',str(stop.exception))
   setup.assert_not_called();run.assert_not_called()
   self.assertIn('remi-release-10.rpm',out.getvalue());self.assertIn('codeready-builder-for-rhel-10',out.getvalue())
+ def test_owners_of_libraries(self):
+  spec=importlib.util.spec_from_file_location('dependencies_owners',ROOT/'dependencies.py');d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
+  answers={'debian':('libvips42t64:amd64: /usr/lib/libvips.so.42.20\n','libvips42t64'),
+           'arch':('libvips\n','libvips'),'fedora':('vips-libs\n','vips-libs'),'rhel':('vips-libs\n','vips-libs'),
+           'freebsd':('vips-8.19.0_2\n','vips'),
+           'openbsd':('/usr/local/lib/libgtk-4.so.1.0: gtk+4-4.18.6p0\ngtk+4-4.18.6p0  toolkit\n','gtk+4')}
+  for kind,(text,expected) in answers.items():
+   d._query=lambda command,text=text:subprocess.CompletedProcess(command,0,text,'')
+   self.assertEqual(d.owners(kind,['/usr/lib/libvips.so.42','/usr/lib/libvips-cpp.so.42']),[expected],kind)
+  # A file of no package (the base system of the BSDs) is not an error.
+  d._query=lambda command:subprocess.CompletedProcess(command,1,'','no package')
+  self.assertEqual(d.owners('freebsd',['/lib/libc.so.7']),[])
+  self.assertEqual(set(d.RUNTIME_PACKAGES),set(d.PACKAGES))
+
+ def test_the_environment_never_shows_in_a_log(self):
+  spec=importlib.util.spec_from_file_location('dependencies_quiet',ROOT/'dependencies.py');d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
+  secret=d.Environment({'TOKEN':'private'},LC_ALL='C')
+  self.assertEqual(secret['TOKEN'],'private');self.assertNotIn('private',repr(secret)+str([secret]))
+
+ def test_drivers_for_films_follow_the_graphics(self):
+  spec=importlib.util.spec_from_file_location('dependencies_graphics',ROOT/'dependencies.py');d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
+  d.installed=lambda kind,names:set();d.available=lambda kind,names,cached=False:list(names)
+  for makers,kind,expected in (({'AMD'},'debian',['mesa-va-drivers']),({'Intel'},'debian',['intel-media-va-driver','i965-va-driver']),
+                               ({'AMD','Intel','NVIDIA'},'arch',['mesa','intel-media-driver','libva-intel-driver'])):
+   d.graphics=lambda makers=makers:makers
+   self.assertEqual(d.graphics_plan(kind)[-len(expected):],expected)
+  d.graphics=lambda:{'NVIDIA'};self.assertIsNone(d.graphics_plan('debian'));self.assertIsNone(d.graphics_plan('freebsd'))
+  d.graphics=lambda:{'AMD'};d.installed=lambda kind,names:set(names);self.assertIsNone(d.graphics_plan('debian'))
+  self.assertEqual(d.extras('debian'),[])
+
+ def test_heif_package_of_fedora_is_named(self):
+  spec=importlib.util.spec_from_file_location('dependencies_photo',ROOT/'dependencies.py');d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
+  d.installed=lambda kind,names:set();d.available=lambda kind,names,cached=False:list(names)
+  self.assertEqual(d.photo_plan('fedora')[-1],'vips-heif')
+  self.assertIsNone(d.photo_plan('arch'))
+  d.installed=lambda kind,names:set(names);self.assertIsNone(d.photo_plan('fedora'))
+  d.installed=lambda kind,names:set();d.available=lambda kind,names,cached=False:[];self.assertIsNone(d.photo_plan('rhel'))
+
  def test_unattended_flags(self):
   spec=importlib.util.spec_from_file_location('prism_deps_flags',ROOT/'dependencies.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
   from unittest.mock import patch
@@ -289,6 +328,7 @@ class NewIntegration(unittest.TestCase):
   spec=importlib.util.spec_from_file_location('nvjpeg_package',ROOT/'package.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
   with tempfile.TemporaryDirectory() as tmp:
    module.ROOT=Path(tmp);build=module.ROOT/'build';build.mkdir()
+   previous=os.environ.pop('PRISM_BUILD_DIR',None);self.addCleanup(lambda:previous and os.environ.__setitem__('PRISM_BUILD_DIR',previous))
    metadata=build/'nvjpeg-build.json';binary=build/'libprism_nvjpeg.so'
    metadata.write_text('{"enabled":false}');binary.write_bytes(b'stale')
    self.assertIsNone(module.nvjpeg_artifact())

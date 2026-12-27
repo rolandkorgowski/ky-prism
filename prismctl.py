@@ -5,9 +5,12 @@
   restore PLIK                          ustawienia z kopii, z kopii programu albo z paczki export
   export [--system|--konto] [--bez-ustawien]
                                         paczka do ./dist/ (bez opcji: wybór w terminalu)
+  binarka [--build KATALOG]             paczka z gotowym programem dla tego systemu
+                                        (kompiluje i sprawdza go ./run.sh binarka)
   import [PLIK]                         ustawienia z rozpakowanej paczki
   z-paczki                              pierwsze uruchomienie rozpakowanej paczki
-  prebuilt-ok                           czy gotowy program z paczki pasuje do tego systemu
+  prebuilt-ready [--bez-roota]          czy gotowy program z paczki działa w tym systemie;
+                                        brakujące pakiety doinstalowuje
 
 Ustawienia to: ulubione, zakładki katalogów, język i krycie interfejsu. Kopie
 nigdy nie zawierają zdjęć ani cache miniatur. Pliki z ustawieniami mają prawa 600.
@@ -29,6 +32,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+import dependencies  # noqa: E402  (system packages)
 import package  # noqa: E402  (SOURCES, digest, nvjpeg artifacts)
 
 SETTINGS_ARCHIVE = 'ky-prism-ustawienia.tar.gz'
@@ -360,29 +364,153 @@ def git_bundle(stage):
     return result.returncode == 0
 
 
-def ensure_built():
-    if (ROOT / 'build/ky-prism').is_file():
-        return
-    say('Brak zbudowanego programu — kompilacja (./run.sh build)')
-    subprocess.run(['sh', str(ROOT / 'run.sh'), 'build'], check=True)
+# --------------------------------------------------------- ready program ---
+def starts(binary):
+    """Empty when the program runs here, else what stopped it. Asking for its
+    version is enough: with LD_BIND_NOW the loader must first find every
+    library and every symbol, in the versions the program was linked with."""
+    with tempfile.TemporaryDirectory(prefix='ky-prism-') as tmp:
+        env = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH') if key in os.environ}
+        env.update(HOME=tmp, PRISM_CACHE_DIR=tmp + '/cache', LD_BIND_NOW='1', LC_ALL='C.UTF-8')
+        try:
+            run = subprocess.run([str(binary), '--version'], capture_output=True, text=True, errors='replace',
+                                 timeout=60, env=env, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return str(error)
+    if run.returncode == 0:
+        found = run.stdout.strip()
+        return '' if found == 'ky-prism ' + version() else f'to {found or "inny program"}, a nie ky-prism {version()}'
+    return run.stderr.strip() or f'kod wyjścia {run.returncode}'
 
 
-def add_prebuilt(stage):
+def explain(problem):
+    """The loader's message in a sentence: glibc, FreeBSD and OpenBSD."""
+    newer = sorted(set(re.findall(r"version [`']?([A-Za-z]+_[0-9.]+)'? (?:.*)not found", problem)))
+    if newer:
+        libc = ''
+        if any(name.startswith('GLIBC_') for name in newer):
+            libc = f' (tu jest {c_library()})'
+        return 'potrzebuje nowszych bibliotek: ' + ', '.join(newer) + libc
+    absent = sorted(set(re.findall(r"(lib[^\s:'\"]+): cannot open shared object|"
+                                   r"Shared object \"(lib[^\"]+)\" not found|"
+                                   r"can't load library '(lib[^']+)'", problem)))
+    if absent:
+        return 'brakuje bibliotek: ' + ', '.join(''.join(names) for names in absent)
+    return problem.splitlines()[0][:300] if problem else ''
+
+
+def c_library():
+    try:
+        return os.confstr('CS_GNU_LIBC_VERSION') or ''
+    except (AttributeError, ValueError, OSError):
+        return ''  # the BSDs have their own
+
+
+def _tool(*command):
+    """Output of a system tool; empty where there is none."""
+    try:
+        return subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=60,
+                              env=dependencies.Environment(os.environ, LC_ALL='C')).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def newest(names):
+    """Of versioned names like GLIBC_2.38 the newest of each kind."""
+    best = {}
+    for name in names:
+        kind, _, number = name.rpartition('_')
+        key = [int(part) for part in number.split('.') if part]
+        if kind and (kind not in best or key > best[kind][0]):
+            best[kind] = (key, number)
+    return {kind: number for kind, (_, number) in best.items()}
+
+
+def requirements(binary):
+    """What the program asks of a system: libraries linked directly, the newest
+    symbol versions in them, and the packages that carry them here."""
+    needed = re.findall(r'\(?NEEDED\)?\s+(?:Shared library: )?\[?([^\s\]]+)', _tool('readelf', '-d', str(binary)))
+    versions = newest(re.findall(r'Name: ((?:GLIBC|GLIBCXX|CXXABI|Qt)_[0-9.]+)', _tool('readelf', '-V', str(binary))))
+    # "libz.so.1 => /lib/libz.so.1 (0x…)"; on OpenBSD a table that ends with the path.
+    places = {}
+    for line in _tool('ldd', str(binary)).splitlines():
+        found = re.search(r'(/\S+)(?: \(0x[0-9a-f]+\))?$', line.strip())
+        # OpenBSD lists the program itself as well.
+        if found and not line.strip().endswith(':') and os.path.realpath(found[1]) != os.path.realpath(binary):
+            places[Path(found[1]).name] = found[1]
+            if '=>' in line:
+                places[line.split('=>')[0].strip()] = found[1]
+    # A library from somebody's own folder is not on any other computer.
+    home = str(Path.home().resolve())
+    own = sorted({path for path in places.values() if os.path.realpath(path).startswith(home + '/')})
+    if own:
+        raise ValueError('Program korzysta z bibliotek spoza systemu, więc nie zadziałałby na innym komputerze: '
+                         + ', '.join(own))
+    try:
+        packages = dependencies.owners(dependencies.family(), [places[name] for name in needed if name in places])
+    except (OSError, RuntimeError):
+        packages = []
+    return {'libraries': needed, 'versions': versions, 'packages': packages}
+
+
+def described(system):
+    """The requirements for a person, in lines."""
+    asks = system.get('requires', {})
+    versions = asks.get('versions', {})
+    lines = [f"system: {system.get('name')} {system.get('machine')}"]
+    if 'GLIBC' in versions:
+        lines.append(f"biblioteka C: glibc {versions['GLIBC']} lub nowsza"
+                     + (f" (zbudowano z {system['libc']})" if system.get('libc') else ''))
+    if 'GLIBCXX' in versions:
+        lines.append(f"biblioteka C++: libstdc++ z GLIBCXX_{versions['GLIBCXX']}"
+                     + (f" i CXXABI_{versions['CXXABI']}" if 'CXXABI' in versions else '') + ' lub nowsza')
+    if 'Qt' in versions:
+        lines.append(f"Qt: {versions['Qt']} lub nowsze z serii 6")
+    if asks.get('libraries'):
+        lines.append('biblioteki: ' + ' '.join(asks['libraries']))
+    if asks.get('packages'):
+        lines.append('pakiety: ' + ' '.join(asks['packages']))
+    if system.get('compiler'):
+        lines.append('kompilator: ' + system['compiler'])
+    lines.append('dekoder NVIDIA: ' + ('dołączony; używany z kartą NVIDIA i bibliotekami CUDA, bez nich pracuje procesor'
+                                       if system.get('nvidia') else 'brak'))
+    return lines
+
+
+def add_prebuilt(stage, build, public=False):
+    """The program of `build`, only if it runs here and is this version.
+    public: made to be given to others."""
+    binary = build / 'ky-prism'
+    problem = starts(binary)
+    if problem:
+        raise ValueError(f'Zbudowany program nie nadaje się do paczki: {explain(problem)}')
     target = stage / 'prebuilt'
     target.mkdir()
-    shutil.copy2(ROOT / 'build/ky-prism', target / 'ky-prism')
-    module = package.nvjpeg_artifact()
+    shutil.copy2(binary, target / 'ky-prism')
+    module = package.nvjpeg_artifact(build)
     if module:
         shutil.copy2(module, target / 'libprism_nvjpeg.so')
-    metadata = package.nvjpeg_metadata()
+    metadata = package.nvjpeg_metadata(build)
     if metadata:
         shutil.copy2(metadata, target / 'nvjpeg-build.json')
-    (target / 'SYSTEM.json').write_text(json.dumps(os_identity(), indent=2) + '\n')
+    # No path of this computer in what others get.
+    private = {str(folder).encode() for folder in (ROOT, Path.home(), Path.home().resolve()) if len(str(folder)) > 5}
+    for path in target.iterdir() if public else ():
+        data = path.read_bytes()
+        if any(folder in data for folder in private):
+            raise ValueError(f'{path.name} zawiera ścieżki z tego komputera. Usuń katalog {build.name} i zbuduj ponownie.')
+    compiler = build / 'kompilator.txt'
+    system = dict(os_identity(), libc=c_library(), version=version(), nvidia=bool(module),
+                  compiler=compiler.read_text().strip() if compiler.is_file() else '',
+                  sha256=package.digest(target / 'ky-prism'), requires=requirements(binary))
+    (target / 'SYSTEM.json').write_text(json.dumps(system, indent=2, ensure_ascii=False) + '\n')
+    return system
 
 
-def build_package(out, kind, settings, binary):
-    """Sources (+ git history, + prebuilt program, + settings) as one .tar.gz."""
+def build_package(out, kind, settings, build=None, history=True, public=False):
+    """Sources (+ git history, + the program of `build`, + settings) as one .tar.gz."""
     folder = f'ky-prism-{version()}'
+    system = None
     with tempfile.TemporaryDirectory(prefix='ky-prism-paczka-') as tmp:
         stage = Path(tmp) / folder
         stage.mkdir()
@@ -391,11 +519,11 @@ def build_package(out, kind, settings, binary):
         copy_sources(stage)
         # Checksums of exactly what is packed: ./run.sh verifies them first.
         package.write_manifest(stage)
-        with_git = git_bundle(stage)
+        with_git = history and git_bundle(stage)
         if with_git:
             say('Dołączona historia git (ky-prism.git.bundle)')
-        if binary:
-            add_prebuilt(stage)
+        if build:
+            system = add_prebuilt(stage, build, public)
             say(f'Dołączony gotowy program ({system_name()})')
         if settings:
             (stage / 'ustawienia').mkdir(mode=0o700)
@@ -404,11 +532,12 @@ def build_package(out, kind, settings, binary):
         (stage / 'KOPIA.txt').write_text(
             f'ky-prism {version()}\nrodzaj: {kind}\nutworzono: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n'
             f'system: {system_name()}\n'
-            f"program: {'prebuilt/ky-prism (gotowy dla tego systemu; na innym ./run.sh kompiluje)' if binary else 'do zbudowania: ./run.sh'}\n"
+            f"program: {'prebuilt/ky-prism (gotowy dla tego systemu; na innym ./run.sh kompiluje)' if build else 'do zbudowania: ./run.sh'}\n"
             f"ustawienia: {('ustawienia/' + SETTINGS_ARCHIVE + ' — ' + describe(settings)) if settings else 'brak'}\n"
             f"historia git: {'ky-prism.git.bundle' if with_git else 'brak'}\n"
-            'bez zdjęć i bez cache miniatur\n')
-        (stage / 'INSTALACJA.txt').write_text(install_text(out.name, folder, binary))
+            'bez zdjęć i bez cache miniatur\n'
+            + ('\nGotowy program potrzebuje:\n' + ''.join(f'  {line}\n' for line in described(system)) if system else ''))
+        (stage / 'INSTALACJA.txt').write_text(install_text(out.name, folder, bool(build)))
         out.parent.mkdir(parents=True, exist_ok=True)
         partial = out.with_name(out.name + '.part')
         old = os.umask(0o077)
@@ -422,7 +551,7 @@ def build_package(out, kind, settings, binary):
     out.with_name(out.name + '.sha256').write_text(package.digest(out) + '  ' + out.name + '\n')
     size = out.stat().st_size / 1048576
     print(f'  \033[32m✔\033[0m Paczka: {out} ({size:.1f} MiB)')
-    return folder
+    return folder, system
 
 
 def choose(question, first, second):
@@ -451,11 +580,13 @@ def cmd_backup(args):
         print(f'  Zawartość: {describe(files)}')
         print(f'  Przywrócenie:  ./run.sh restore {out}')
         return
-    binary = (ROOT / 'build/ky-prism').is_file()
-    if not binary:
-        warn('Brak zbudowanego programu (./run.sh build) — kopia bez gotowego programu.')
+    build = ROOT / 'build'
+    problem = explain(starts(build / 'ky-prism')) if (build / 'ky-prism').is_file() else 'brak'
+    if problem:
+        warn(f'Zbudowany program: {problem} (./run.sh build) — kopia bez gotowego programu.')
+        build = None
     out = unique(folder / f'ky-prism-{version()}-kopia-programu-{stamp()}.tar.gz')
-    name = build_package(out, 'kopia programu (ten komputer, to konto)', current_settings(), binary)
+    name, _ = build_package(out, 'kopia programu (ten komputer, to konto)', current_settings(), build)
     print(f'  Przywrócenie ustawień:  ./run.sh restore {out}')
     print(f'  Przywrócenie programu:  tar xzf {out.name} && cd {name} && ./run.sh')
     print(f'  Historia git:           git clone {name}/ky-prism.git.bundle ky-prism')
@@ -469,12 +600,13 @@ def cmd_export(args):
     settings = {} if args.no_settings else current_settings()
     folder = Path(args.katalog).resolve() if args.katalog else ROOT / 'dist'
     if target == 'account':
-        ensure_built()
+        # Always: what lies in build/ may be older than the sources.
+        subprocess.run(['sh', str(ROOT / 'run.sh'), 'program'], check=True)
         out = folder / f'ky-prism-{version()}-na-konto.tar.gz'
-        name = build_package(out, f'przeniesienie na inne konto ({system_name()})', settings, True)
+        name, _ = build_package(out, f'przeniesienie na inne konto ({system_name()})', settings, ROOT / 'build')
     else:
         out = folder / f'ky-prism-{version()}-przeniesienie.tar.gz'
-        name = build_package(out, 'przeniesienie na inny komputer lub system', settings, False)
+        name, _ = build_package(out, 'przeniesienie na inny komputer lub system', settings)
     print()
     if target == 'account':
         print('  Na drugim koncie (ten sam komputer — bez kompilacji i bez sieci):')
@@ -492,6 +624,22 @@ def cmd_export(args):
     print('  Po kolei ręcznie: ./run.sh import (ustawienia), ./run.sh install (instalacja)')
 
 
+def cmd_binary(args):
+    """No settings and no git history: made to be given to others."""
+    build = Path(args.build).resolve()
+    here = os_identity()
+    tag = re.sub(r'[^A-Za-z0-9._]+', '-', '-'.join(
+        part for part in (here['id'] or here['kernel'].lower(), here['version_id'], here['machine']) if part)).strip('-')
+    folder = Path(args.katalog).resolve() if args.katalog else ROOT / 'dist'
+    out = folder / f'ky-prism-{version()}-{tag}.tar.gz'
+    name, system = build_package(out, f'gotowy program dla {system_name()}', {}, build, history=False, public=True)
+    print('\n  Program potrzebuje:')
+    for line in described(system):
+        print('    ' + line)
+    print('\n  Na innym komputerze z tym samym systemem (bez kompilacji; brakujące pakiety doinstaluje):')
+    print(f'    tar xzf {out.name} && cd {name} && ./run.sh install')
+
+
 def bundled_settings():
     return ROOT / 'ustawienia' / SETTINGS_ARCHIVE
 
@@ -503,26 +651,65 @@ def cmd_import(args):
     restore(path)
 
 
-def prebuilt_ok(verbose=False):
+def release(value):
+    """14.3-RELEASE-p5 and 14.3-RELEASE are one system."""
+    found = re.match(r'[0-9]+(\.[0-9]+)?', value or '')
+    return found.group() if found else value or ''
+
+
+def prebuilt():
+    """The ready program of this package here: (works, why not, packages that
+    may be missing). Only the system it was built on is tried: the same
+    libraries elsewhere may be built differently."""
     binary = ROOT / 'prebuilt/ky-prism'
     meta = ROOT / 'prebuilt/SYSTEM.json'
     if not binary.is_file() or not meta.is_file():
-        return False
+        return False, 'W paczce nie ma gotowego programu.', []
     built = json.loads(meta.read_text())
     here = os_identity()
-    for key in ('kernel', 'machine', 'id', 'version_id'):
-        if built.get(key) != here.get(key):
-            if verbose:
-                say(f"Gotowy program jest dla {built.get('name')} {built.get('machine')}; tu będzie kompilacja.")
-            return False
-    ldd = shutil.which('ldd')
-    if ldd:
-        result = subprocess.run([ldd, str(binary)], capture_output=True, text=True)
-        if result.returncode or 'not found' in result.stdout:
-            if verbose:
-                say('Gotowemu programowi brakuje bibliotek systemu; tu będzie kompilacja.')
-            return False
-    return True
+    if (any(built.get(key) != here.get(key) for key in ('kernel', 'machine', 'id'))
+            or release(built.get('version_id')) != release(here.get('version_id'))):
+        return False, f"Gotowy program jest dla {built.get('name')} {built.get('machine')}, a tu jest {system_name()}.", []
+    if built.get('sha256', '') not in ('', package.digest(binary)):
+        return False, 'Gotowy program w paczce jest uszkodzony.', []
+    problem = starts(binary)
+    if not problem:
+        return True, '', []
+    packages = built.get('requires', {}).get('packages', [])
+    if any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+._-]*', name) for name in packages):
+        raise ValueError('Nieprawidłowa lista pakietów w paczce')
+    return False, 'Gotowy program ' + explain(problem) + '.', packages
+
+
+def cmd_prebuilt_ready(args):
+    """0: works; 1: compile; 3: packages are missing and root is not allowed."""
+    ready, why, packages = prebuilt()
+    if not ready and packages:
+        kind = dependencies.family()
+        names = [name for name in dict.fromkeys(packages + dependencies.RUNTIME_PACKAGES[kind])]
+        have = dependencies.installed(kind, names)
+        names = [name for name in names if name not in have]
+        if any(name in packages for name in names):
+            say(why)
+            try:
+                prefix = [] if args.no_root else dependencies.privilege()
+                if not args.no_root and kind == 'debian':
+                    subprocess.run([*prefix, 'apt-get', 'update'], check=False)
+                names = dependencies.available(kind, names)
+                command = dependencies.command_for(kind, names)
+                shown = prefix or (['doas'] if kind == 'openbsd' else ['sudo']) if os.geteuid() else []
+                print('Brakujące pakiety: ' + ' '.join([*shown, *command]))
+                if args.no_root and os.geteuid():
+                    print('Niech root wykona to raz, potem ponów: ./run.sh install --bez-roota')
+                    sys.exit(3)
+                dependencies.run_root(prefix, command, check=False)
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                warn(str(error))
+            ready, why, _ = prebuilt()
+    if ready:
+        return
+    say(why + ' Program zostanie skompilowany na miejscu.')
+    sys.exit(1)
 
 
 def cmd_first_run(args):
@@ -530,15 +717,21 @@ def cmd_first_run(args):
     print(info)
     settings = bundled_settings().is_file()
     plan = ['ustawienia z paczki zastąpią obecne (wcześniej kopia do backups/)'] if settings else []
-    plan.append('instalacja ky-prism do ~/.local' + (' (gotowy program)' if prebuilt_ok(True) else
-                                                     ' (zależności z repozytoriów systemu, kompilacja, testy)'))
+    ready, why, packages = prebuilt() if (ROOT / 'prebuilt/ky-prism').is_file() else (False, '', [])
+    plan.append('instalacja ky-prism do ~/.local' + (
+        ' (gotowy program)' if ready else
+        ' (gotowy program i brakujące pakiety z repozytoriów systemu)' if packages else
+        ' (zależności z repozytoriów systemu, kompilacja, testy)'))
+    if why:
+        say(why)
+    manual = ('./run.sh import && ' if settings else '') + './run.sh install'
     print('Pierwsze uruchomienie paczki:\n  - ' + '\n  - '.join(plan))
     if not sys.stdin.isatty():
-        print('Bez terminala niczego nie zmieniam. Ręcznie: ./run.sh import && ./run.sh install')
+        print('Bez terminala niczego nie zmieniam. Ręcznie: ' + manual)
         return
     print('Kontynuować? [T/n]: ', end='', flush=True)
     if sys.stdin.readline().strip().lower() in ('n', 'nie', 'no'):
-        print('Pominięto. Później: ./run.sh import && ./run.sh install')
+        print('Pominięto. Później: ' + manual)
         (ROOT / FIRST_RUN_MARK).write_text(f'pominięto {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n')
         return
     if settings:
@@ -572,8 +765,13 @@ def main():
     p.set_defaults(run=cmd_import)
     p = sub.add_parser('z-paczki')
     p.set_defaults(run=cmd_first_run)
-    p = sub.add_parser('prebuilt-ok')
-    p.set_defaults(run=lambda a: sys.exit(0 if prebuilt_ok() else 1))
+    p = sub.add_parser('binarka')
+    p.add_argument('--build', default=str(ROOT / 'build-binarka'))
+    p.add_argument('--katalog')
+    p.set_defaults(run=cmd_binary)
+    p = sub.add_parser('prebuilt-ready')
+    p.add_argument('--bez-roota', '--no-root', dest='no_root', action='store_true')
+    p.set_defaults(run=cmd_prebuilt_ready)
     args = parser.parse_args()
     args.run(args)
 
@@ -581,6 +779,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, RuntimeError, tarfile.TarError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
         print('\033[1;31m[ky-prism]\033[0m ' + str(error), file=sys.stderr)
         sys.exit(1)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.25.0 LANGUAGES CXX)
+project(KyPrism VERSION 0.26.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # C++20 as this program uses it: GCC 11, Clang 16. An older one would end in
@@ -9,6 +9,17 @@ if((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_
  message(FATAL_ERROR "ky-prism wymaga GCC 11 lub Clang 16 albo nowszego (jest ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}). "
   "Zainstaluj nowszy, np. g++-13, i uruchom: CXX=g++-13 ./run.sh install")
 endif()
+# The system's libraries may be made by a newer GCC than the one chosen here
+# (CXX=g++-13 where Qt comes from GCC 15). Its own, older C++ library lacks what
+# they need, and the linker would refuse. The program loads the system's newer
+# one, which has everything; what our own code lacks is still an error.
+include(CheckLinkerFlag)
+check_linker_flag(CXX "-Wl,--allow-shlib-undefined" PRISM_SHLIB_UNDEFINED)
+if(PRISM_SHLIB_UNDEFINED)
+ add_link_options(-Wl,--allow-shlib-undefined)
+endif()
+# No path of this computer in a program that is given to others.
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=>)
 set(CMAKE_AUTOMOC ON)
 # The decoder/cache/file engine needs only the non-visual Qt modules. The
 # window itself is GTK 4; Qt Widgets is required solely by the optional legacy
@@ -24,6 +35,15 @@ find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(VIPS REQUIRED IMPORTED_TARGET vips-cpp)
 pkg_check_modules(RAW REQUIRED IMPORTED_TARGET libraw)
+# libraw.pc names -fopenmp, needed only with the static library. Clang would ask
+# for its own OpenMP package because of it.
+foreach(property INTERFACE_LINK_LIBRARIES INTERFACE_LINK_OPTIONS INTERFACE_COMPILE_OPTIONS)
+ get_target_property(flags PkgConfig::RAW ${property})
+ if(flags)
+  list(REMOVE_ITEM flags -fopenmp)
+  set_property(TARGET PkgConfig::RAW PROPERTY ${property} "${flags}")
+ endif()
+endforeach()
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.12)
 pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
 # In-process print dialog (the print portal cannot show the "Zdjęcie" tab).
@@ -113,7 +133,9 @@ if(NOT PRISM_WITH_NVJPEG STREQUAL "OFF" AND CUDAToolkit_FOUND AND TARGET CUDA::n
  target_compile_definitions(prism_nvjpeg PRIVATE PRISM_CUDA_LEAST=${PRISM_CUDA_LEAST})
  target_compile_options(prism_nvjpeg PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>)
  target_compile_options(prism_nvjpeg PRIVATE $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${PRISM_WERROR}>>:-Werror>)
- target_compile_options(prism_nvjpeg PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
+ # Source lines for compute-sanitizer; they also write the whole path of the
+ # sources into the module, so only development builds have them.
+ target_compile_options(prism_nvjpeg PRIVATE $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<BOOL:${PRISM_WERROR}>>:-lineinfo>)
  file(WRITE "${CMAKE_BINARY_DIR}/nvjpeg-build.json" "{\"enabled\":true,\"toolkit\":\"${CUDAToolkit_VERSION}\"}\n")
  message(STATUS "nvJPEG GPU module enabled: CUDA ${CUDAToolkit_VERSION}, targets ${CMAKE_CUDA_ARCHITECTURES}")
 elseif(PRISM_WITH_NVJPEG STREQUAL "ON")

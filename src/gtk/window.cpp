@@ -6,6 +6,7 @@
 #include "favorites.h"
 #include "file_ops_core.h"
 #include "folder_job.h"
+#include "gpu_name.h"
 #include "icons.h"
 #include "language.h"
 #include "library_pane.h"
@@ -2716,11 +2717,20 @@ struct PrismWindow::Impl : QObject {
         setPercent(value);
     };
     view->gpuReady = [this](const QString &gpu) {
+      const auto kind = GpuName::kind(gpu);
+      // The driver of NVIDIA has a card, and something else draws.
+      const bool unused =
+          kind != GpuName::Kind::Nvidia &&
+          !QDir("/proc/driver/nvidia/gpus")
+               .isEmpty(QDir::Dirs | QDir::NoDotAndDotDot);
       Ui::text(rendererLabel,
                "Renderer: " + gpu +
-                   (gpu.contains("NVIDIA", Qt::CaseInsensitive)
-                        ? " • RTX aktywna"
-                        : " • sprawdź wybór GPU, jeśli oczekujesz RTX"));
+                   (unused ? " • karta NVIDIA nie jest używana"
+                    : kind == GpuName::Kind::Nvidia   ? " • karta NVIDIA"
+                    : kind == GpuName::Kind::Amd      ? " • grafika AMD"
+                    : kind == GpuName::Kind::Intel    ? " • grafika Intel"
+                    : kind == GpuName::Kind::Software ? " • rysuje procesor"
+                                                      : ""));
       std::cout << "OpenGL renderer: " << gpu.toStdString() << std::endl;
     };
     view->focused = [this] { viewFocused(view.get()); };

@@ -16,6 +16,10 @@
 #                                Rocky, CentOS Stream 10): zgoda na włączenie CRB, EPEL
 #                                i Remi-safe (libvips) z kluczami sprawdzanymi po odcisku
 #   ./run.sh build | test        kompilacja / kompilacja i wszystkie testy
+#   ./run.sh binarka [KATALOG]   gotowy program dla tego systemu: kompilacja od zera, testy
+#                                i paczka w ./dist/ (albo KATALOG) z listą wymagań (glibc,
+#                                biblioteki, pakiety). Na innym komputerze z tym samym
+#                                systemem instaluje się przez ./run.sh, bez kompilacji
 #   ./run.sh run [ZDJĘCIE]       uruchom zbudowany program
 #   ./run.sh backup [--ustawienia|--program]
 #                                kopia do ./backups/: same ustawienia (ulubione, zakładki, serwery,
@@ -76,41 +80,132 @@ jobs() {
 
 prism_py() { python3 -B "$root/prismctl.py" "$@"; }
 
-configure_and_build() {
-    runtime_check=OFF
-    if [ "$1" = install ] && [ "${PRISM_WITH_NVJPEG:-AUTO}" = ON ]; then runtime_check=ON; fi
+# Katalog kompilacji; „binarka” ma własny, żeby nie zależeć od wcześniejszych
+# ustawień i flag.
+build=$root/build
+
+compiler_line() { "$@" --version 2>/dev/null | head -n 1; }
+
+# Konfiguracja CMake; argumenty to dodatkowe opcje.
+configure() {
     fresh=""
     # Katalog build skopiowany z innego klonu/komputera ma obcy cache.
-    if [ -f "$root/build/CMakeCache.txt" ] && ! grep -Fqx "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$root/build/CMakeCache.txt"; then
+    if [ -f "$build/CMakeCache.txt" ] && ! grep -Fqx "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$build/CMakeCache.txt"; then
         fresh=--fresh
     fi
     # Inny kompilator (CXX=g++-13) albo nowa wersja po aktualizacji systemu:
     # CMake pamięta poprzedni, więc katalog build zaczyna od nowa.
     # shellcheck disable=SC2086
-    compiler=$(${CXX:-c++} --version 2>/dev/null | head -n 1)
-    if [ -f "$root/build/CMakeCache.txt" ] \
-        && [ "$compiler" != "$(cat "$root/build/kompilator.txt" 2>/dev/null)" ]; then
+    compiler=$(compiler_line ${CXX:-c++})
+    if [ -f "$build/CMakeCache.txt" ] \
+        && [ "$compiler" != "$(cat "$build/kompilator.txt" 2>/dev/null)" ]; then
         fresh=--fresh
     fi
+    cmake $fresh -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+        -DPRISM_WITH_NVJPEG="$nvjpeg" -DPRISM_REQUIRE_NVJPEG_RUNTIME="$runtime_check" \
+        -DPRISM_WERROR="$werror" "$@" || return 1
+    echo "$compiler" > "$build/kompilator.txt"
+}
+
+# Konfiguracja, której nie zatrzyma moduł karty NVIDIA.
+prepare() {
+    if configure "$@"; then return 0; fi
+    { [ "$lenient" = 1 ] && [ "$nvjpeg" = AUTO ]; } || return 1
+    say "Konfiguracja nie udała się. Próbuję jeszcze raz bez dekodera NVIDIA."
+    nvjpeg=OFF
+    configure "$@"
+}
+
+# Kompiluje wszystko albo jeden cel.
+compile() {
+    if [ $# -gt 0 ]; then cmake --build "$build" -j "$(jobs)" --target "$1"
+    else cmake --build "$build" -j "$(jobs)"; fi
+}
+
+# Testy, bez których program nie jest instalowany: pilnują plików użytkownika
+# i czytania zdjęć.
+basic_tests='decode file_copy file_trash duplicates formats photo_turn'
+
+# Coś się nie skompilowało. Dodatki nie mogą zatrzymać instalacji: moduł karty
+# NVIDIA, poprzednie okno Qt (nieinstalowane) i część programów testowych.
+# Tylko dla install, binarka i program; przy pracy nad programem (build, test)
+# każdy błąd ma być widoczny.
+rescue() {
+    if [ "$nvjpeg" = AUTO ] && grep -q '"enabled":true' "$build/nvjpeg-build.json" 2>/dev/null \
+        && ! compile prism_nvjpeg; then
+        say "Dekoder NVIDIA nie kompiluje się tym kompilatorem. Program będzie działał bez niego."
+        nvjpeg=OFF
+        configure || return 1
+        if compile; then return 0; fi
+    fi
+    compile ky-prism || return 1
+    say "Program się skompilował, ale nie wszystkie programy testowe. Pomijam poprzednie okno Qt i jego testy."
+    configure -DPRISM_BUILD_QT_LEGACY=OFF || return 1
+    if compile; then return 0; fi
+    say "Zostają testy podstawowe: $basic_tests."
+    for name in $basic_tests; do
+        case "$name" in
+            decode) compile prism-test || return 1 ;;
+            *) compile "prism-$(echo "$name" | tr _ -)-test" || return 1 ;;
+        esac
+    done
+    tests=basic
+}
+
+configure_and_build() {
+    runtime_check=OFF
+    if [ "$1" = install ] && [ "${PRISM_WITH_NVJPEG:-AUTO}" = ON ]; then runtime_check=ON; fi
     # Ostrzeżenia kompilatora są błędami tylko przy pracy nad programem
     # (build, test). Instalacja nigdy nie staje na ostrzeżeniu nowszego
     # kompilatora (np. GCC 16 na Arch/Omarchy). PRISM_WERROR=0 wyłącza to
     # także dla build i test.
     werror=ON
-    if [ "$1" = install ] || [ "${PRISM_WERROR:-1}" = 0 ]; then werror=OFF; fi
-    # shellcheck disable=SC2086
-    cmake $fresh -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release \
-        -DPRISM_WITH_NVJPEG="${PRISM_WITH_NVJPEG:-AUTO}" -DPRISM_REQUIRE_NVJPEG_RUNTIME="$runtime_check" \
-        -DPRISM_WERROR="$werror"
-    echo "$compiler" > "$root/build/kompilator.txt"
-    if cmake --build "$root/build" -j "$(jobs)"; then return 0; fi
-    # Moduł karty NVIDIA jest dodatkiem: gdy jej kompilator nie zgadza się
-    # z systemowym, program instaluje się bez niego.
-    if [ "$1" != install ] || [ "${PRISM_WITH_NVJPEG:-AUTO}" != AUTO ] \
-        || ! grep -q '"enabled":true' "$root/build/nvjpeg-build.json" 2>/dev/null; then return 1; fi
-    say "Kompilacja nie udała się. Próbuję jeszcze raz bez dekodera NVIDIA."
-    cmake -S "$root" -B "$root/build" -DPRISM_WITH_NVJPEG=OFF
-    cmake --build "$root/build" -j "$(jobs)"
+    lenient=0
+    if [ "$1" = install ] || [ "$1" = binarka ] || [ "$1" = program ]; then werror=OFF; lenient=1; fi
+    if [ "${PRISM_WERROR:-1}" = 0 ]; then werror=OFF; fi
+    nvjpeg=${PRISM_WITH_NVJPEG:-AUTO}
+    tests=all
+    # -U: po wcześniejszym awaryjnym pominięciu znów próbuje wszystkiego.
+    if prepare -UPRISM_BUILD_QT_LEGACY; then
+        if compile; then return 0; fi
+        [ "$lenient" = 1 ] || return 1
+        if rescue; then return 0; fi
+    fi
+    [ "$lenient" = 1 ] || return 1
+    # Sam program się nie skompilował: może inny zainstalowany kompilator.
+    if [ -z "${CXX:-}" ]; then
+        system=$(compiler_line c++)
+        for other in g++-15 g++-14 g++-13 g++-12 g++-11 clang++; do
+            command -v "$other" >/dev/null 2>&1 || continue
+            # Bez pierwszego słowa: c++ i g++-15 bywają tym samym programem.
+            line=$(compiler_line "$other")
+            [ "${line#* }" != "${system#* }" ] || continue
+            say "Kompilacja nie udała się ($system). Próbuję jeszcze raz przez $other."
+            CXX=$other; export CXX
+            nvjpeg=${PRISM_WITH_NVJPEG:-AUTO}
+            if prepare -UPRISM_BUILD_QT_LEGACY; then
+                if compile; then return 0; fi
+                if rescue; then return 0; fi
+            fi
+        done
+        unset CXX
+        say "Kompilacja nie udała się ($system). Pierwszy błąd jest wyżej, w linii ze słowem error."
+        say "Można doinstalować inny kompilator i wskazać go, np.: CXX=clang++ ./run.sh $1"
+    fi
+    return 1
+}
+
+# Testy bez okna, po których program można zainstalować albo spakować. Test
+# prawdziwego okna (etykieta "display") zależy od kompozytora: należy do
+# build/test, ale nigdy nie blokuje instalacji. Długi test stabilności filmów
+# (etykieta "stress", ok. 75 s) też, a także próba połączenia z serwerem przez
+# sshfs (etykieta "mount").
+headless_tests() {
+    if [ "$tests" = basic ]; then
+        ctest --test-dir "$build" --output-on-failure -R "^($(echo "$basic_tests" | tr ' ' '|'))\$"
+    else
+        ctest --test-dir "$build" --output-on-failure -LE 'display|stress|mount'
+    fi
 }
 
 nvidia_env() {
@@ -132,13 +227,19 @@ case "$action" in
     -h|--help|help)
         sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
         ;;
-    build|test|install)
+    build|test|install|binarka|binary|program) # program: kompilacja jak install, dla „export --konto”
         need_python "$action"
         shift
+        [ "$action" != binary ] || action=binarka
         compile=0
         noroot=""
         repos=""
+        out=""
         for a in "$@"; do
+            [ "$action" != binarka ] || case "$a" in
+                -*) die "Nieznana opcja $action: $a" ;;
+                *) [ -z "$out" ] || die "binarka: podaj jeden katalog"; out=$a; continue ;;
+            esac
             case "$a" in
                 --kompiluj|--compile) compile=1 ;;
                 --bez-roota|--no-root) noroot=--bez-roota ;;
@@ -147,9 +248,16 @@ case "$action" in
             esac
         done
         python3 -B "$root/package.py" check-source
-        # Paczka „na konto”: gotowy program dla tego systemu — bez kompilacji.
+        # Paczka z gotowym programem dla tego systemu — bez kompilacji.
+        # Kod 3: brakuje pakietów, a bez roota nie wolno ich doinstalować.
+        ready=1
         if [ "$action" = install ] && [ "$compile" = 0 ] && [ ! -f "$root/build/ky-prism" ] \
-            && prism_py prebuilt-ok; then
+            && [ -f "$root/prebuilt/ky-prism" ]; then
+            ready=0
+            prism_py prebuilt-ready $noroot || ready=$?
+            [ "$ready" != 3 ] || exit 3
+        fi
+        if [ "$ready" = 0 ]; then
             say "Instalacja gotowego programu z paczki (bez kompilacji; ./run.sh install --kompiluj wymusza kompilację)"
             # Filmy i serwery SSH są opcjonalne: tu tylko informacja, co jeszcze doinstalować.
             python3 -B "$root/dependencies.py" video || true
@@ -159,15 +267,20 @@ case "$action" in
         python3 -B "$root/i18n/generate.py" --check
         if [ "$action" = install ]; then python3 -B "$root/dependencies.py" install $noroot $repos
         else python3 -B "$root/dependencies.py" check; fi
-        configure_and_build "$action"
-        [ "$action" = build ] && exit 0
-        # Test prawdziwego okna (etykieta "display") zależy od kompozytora:
-        # należy do build/test, ale nigdy nie blokuje instalacji.
-        # Długi test stabilności filmów (etykieta "stress", ok. 75 s) też,
-        # a także próba połączenia z serwerem przez sshfs (etykieta "mount").
-        if [ "$action" = install ]; then ctest --test-dir "$root/build" --output-on-failure -LE 'display|stress|mount'
-        else ctest --test-dir "$root/build" --output-on-failure; fi
+        if [ "$action" = binarka ]; then
+            # Program dla każdego procesora tej architektury, nie tylko tego:
+            # bez -march=native i podobnych flag z otoczenia.
+            unset CXXFLAGS CFLAGS CPPFLAGS LDFLAGS CUDAFLAGS
+            build=$root/build-binarka
+            PRISM_BUILD_DIR=$build
+            export PRISM_BUILD_DIR # testy instalacji biorą program stąd
+        fi
+        configure_and_build "$action" || exit 1
+        case "$action" in build|program) exit 0 ;; esac
+        if [ "$action" = test ]; then ctest --test-dir "$build" --output-on-failure
+        else headless_tests; fi
         python3 -B -m unittest discover -s "$root/tests" -p 'test_*.py'
+        if [ "$action" = binarka ]; then exec python3 -B "$root/prismctl.py" binarka --build "$build" ${out:+--katalog "$out"}; fi
         if [ "$action" = install ]; then exec python3 -B "$root/package.py" install; fi
         ;;
     backup|restore|export|import|z-paczki)

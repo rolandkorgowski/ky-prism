@@ -187,7 +187,7 @@ void SftpLink::start() {
   const auto here = QFile::encodeName(mountPoint);
   PathProbe::ask(
       [found, here, rootName, asked = freshName(mountPoint)] {
-        dev_t mine, parent;
+        dev_t mine = 0, parent = 0;
         const bool top = device(rootName, parent);
         if (!device(here, mine))
           found->store(errno == ENOENT ? Free : Broken);

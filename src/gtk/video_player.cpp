@@ -270,6 +270,18 @@ struct Setup {
   QString why;
 };
 
+bool videoDecoder(GstElementFactory *factory) {
+  const gchar *klass =
+      factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS)
+              : nullptr;
+  return klass && strstr(klass, "Decoder") && strstr(klass, "Video");
+}
+bool hardwareVideoDecoder(GstElementFactory *factory) {
+  return videoDecoder(factory) &&
+         strstr(gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS),
+                "Hardware");
+}
+
 // NVIDIA's CUDA elements (gst-plugins-bad, nvcodec) exist and a CUDA context
 // can be made: one throwaway element taken to READY.
 bool cudaWorks() {
@@ -288,6 +300,34 @@ bool cudaWorks() {
   gst_object_unref(probe);
   return ok;
 }
+// GStreamer's hardware decoders of video (NVDEC, VA-API of AMD and Intel,
+// V4L2), off or on again. A new pipeline reads the ranks when it finds out
+// what is in the file. Main thread.
+void allowHardware(bool allowed) {
+  static std::vector<std::pair<GstPluginFeature *, guint>> lowered;
+  if (allowed) {
+    for (const auto &[feature, rank] : lowered) {
+      gst_plugin_feature_set_rank(feature, rank);
+      gst_object_unref(feature);
+    }
+    lowered.clear();
+    return;
+  }
+  if (!lowered.empty())
+    return;
+  GList *all = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_DECODER,
+                                                     GST_RANK_MARGINAL);
+  for (GList *it = all; it; it = it->next) {
+    auto *feature = GST_PLUGIN_FEATURE(it->data);
+    if (!hardwareVideoDecoder(GST_ELEMENT_FACTORY(it->data)))
+      continue;
+    lowered.emplace_back(GST_PLUGIN_FEATURE(gst_object_ref(feature)),
+                         gst_plugin_feature_get_rank(feature));
+    gst_plugin_feature_set_rank(feature, GST_RANK_NONE);
+  }
+  gst_plugin_feature_list_free(all);
+}
+
 const Setup &setup() {
   static const Setup result = [] {
     Setup s;
@@ -512,6 +552,18 @@ struct VideoPlayer::Impl {
   int viewWidth = 0, viewHeight = 0; // setViewSize()
   gint64 viewSince = 0;
   int lastWidth = 0, lastHeight = 0; // the last frame shown
+  // The film once more without the card, when its driver fails: it may be
+  // broken, lack this kind of film, or lose the card after a suspend.
+  QString path;
+  Options options;
+  bool software = false;  // this time without hardware decoders and CUDA
+  bool announced = false; // prepared() was called for this film
+  bool sawFrame = false;  // since the pipeline was made
+  bool wasBlind = false;  // the hardware failed before its first frame
+  qint64 resumeAt = -1;
+  // Films in a row that only the processor could open. Two: the driver is
+  // broken, and every later film would only start later because of it.
+  static inline int brokenHardware = 0;
 
   explicit Impl(VideoPlayer *owner) : q(owner) {}
   void show(const Picture &p) {
@@ -522,6 +574,7 @@ struct VideoPlayer::Impl {
       lastFrameUs = p.positionUs;
     lastWidth = p.width;
     lastHeight = p.height;
+    sawFrame = true;
     if (q->frame)
       q->frame(texture, p.positionUs);
     g_object_unref(texture);
@@ -543,9 +596,13 @@ struct VideoPlayer::Impl {
     }
     gst_query_unref(query);
   }
-  // The video decoder playbin chose and the caps reaching our video bin.
-  void describe(GstElement *own) {
-    QString decoder;
+  struct Decoder {
+    QString name;
+    bool hardware = false;
+  };
+  // The video decoder playbin chose.
+  static Decoder decoderOf(GstElement *own) {
+    Decoder decoder;
     GstIterator *it = gst_bin_iterate_recurse(GST_BIN(own));
     GValue item = G_VALUE_INIT;
     bool done = false;
@@ -554,11 +611,9 @@ struct VideoPlayer::Impl {
       case GST_ITERATOR_OK: {
         auto *element = GST_ELEMENT(g_value_get_object(&item));
         GstElementFactory *factory = gst_element_get_factory(element);
-        const gchar *klass =
-            factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS)
-                    : nullptr;
-        if (klass && strstr(klass, "Decoder") && strstr(klass, "Video"))
-          decoder = QString::fromUtf8(GST_OBJECT_NAME(factory));
+        if (videoDecoder(factory))
+          decoder = {QString::fromUtf8(GST_OBJECT_NAME(factory)),
+                     hardwareVideoDecoder(factory)};
         g_value_reset(&item);
         break;
       }
@@ -571,6 +626,11 @@ struct VideoPlayer::Impl {
     }
     g_value_unset(&item);
     gst_iterator_free(it);
+    return decoder;
+  }
+  // The decoder and the caps reaching our video bin.
+  void describe(GstElement *own) {
+    const QString decoder = decoderOf(own).name;
     QString input;
     if (videoBin) {
       if (GstPad *pad = gst_element_get_static_pad(videoBin, "sink")) {
@@ -597,6 +657,26 @@ struct VideoPlayer::Impl {
     info = QStringLiteral("%1 → %2").arg(decoder.isEmpty() ? QStringLiteral("?") : decoder,
                                          input.isEmpty() ? QStringLiteral("?") : input);
   }
+  // After an error of a pipeline that used the card: the same film from the
+  // same place, decoded by the processor. Once per film.
+  bool goOnWithoutCard(GstElement *own) {
+    if (software)
+      return false;
+    const Decoder decoder = decoderOf(own);
+    if (!decoder.hardware && !(setup().cuda && !decoder.name.isEmpty()))
+      return false;
+    const bool play = wantPlaying, blind = !sawFrame;
+    const qint64 at = blind ? -1 : lastFrameUs;
+    software = true;
+    if (!start())
+      return false;
+    wasBlind = blind && decoder.hardware;
+    resumeAt = at;
+    if (play)
+      q->play();
+    return true;
+  }
+  bool start();
   void handle(GstMessage *message, GstElement *own) {
     switch (GST_MESSAGE_TYPE(message)) {
     case GST_MESSAGE_ERROR: {
@@ -607,7 +687,7 @@ struct VideoPlayer::Impl {
           error ? QString::fromUtf8(error->message).left(300) : QString();
       g_clear_error(&error);
       g_free(debug);
-      if (q->failed)
+      if (!goOnWithoutCard(own) && q->failed)
         q->failed(text);
       break;
     }
@@ -639,6 +719,13 @@ struct VideoPlayer::Impl {
     case GST_MESSAGE_ASYNC_DONE:
       if (GST_MESSAGE_SRC(message) == GST_OBJECT(own) && !prepared) {
         prepared = true;
+        if (!software) {
+          if (decoderOf(own).hardware)
+            brokenHardware = 0;
+        } else if (std::exchange(wasBlind, false))
+          ++brokenHardware;
+        if (brokenHardware < 2)
+          allowHardware(true);
         gint videos = 0;
         g_object_get(own, "n-video", &videos, nullptr);
         if (videos == 0) {
@@ -651,7 +738,9 @@ struct VideoPlayer::Impl {
         queryDuration();
         querySeekable();
         describe(own);
-        if (q->prepared)
+        if (resumeAt > 0)
+          q->seek(std::exchange(resumeAt, -1));
+        if (!std::exchange(announced, true) && q->prepared)
           q->prepared();
       }
       break;
@@ -726,7 +815,7 @@ struct VideoPlayer::Impl {
     if (pipe == own && !prepared &&
         g_get_monotonic_time() - openedAt > prepareLimitUs) {
       openedAt = G_MAXINT64 / 2; // once
-      if (q->failed)
+      if (!goOnWithoutCard(own) && q->failed)
         q->failed(QStringLiteral("Film nie jest gotowy po 20 s."));
     }
     if (pipe == own && q->progress)
@@ -810,6 +899,17 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   close();
   if (!available())
     return false;
+  d->path = path;
+  d->options = options;
+  d->software = d->announced = d->wasBlind = false;
+  d->resumeAt = -1;
+  return d->start();
+}
+bool VideoPlayer::Impl::start() {
+  Impl *const d = this;
+  q->close();
+  if (software)
+    allowHardware(false);
   GError *error = nullptr;
   gchar *uri = gst_filename_to_uri(QFile::encodeName(path).constData(), &error);
   g_clear_error(&error);
@@ -829,7 +929,7 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
   // through untouched). With CUDA, playbin's deinterlacer stays; for a file
   // with fields our chain takes system memory only, so NVDEC hands its frames
   // over there and the deinterlacer can read them (Options::interlaced).
-  const bool cuda = setup().cuda;
+  const bool cuda = setup().cuda && !software;
   const QByteArray description =
       cuda ? QByteArray(options.interlaced ? "capsfilter caps=video/x-raw ! " : "") +
                  "cudaupload ! cudaconvertscale video-direction=auto ! "
@@ -864,7 +964,7 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
                TRUE, "enable-last-sample", FALSE, "qos", TRUE, nullptr);
   gst_caps_unref(caps);
   auto slot = std::make_shared<VideoSlot>();
-  slot->owner = d.get();
+  slot->owner = d;
   slot->fit = gst_bin_get_by_name(GST_BIN(video), "fit");
   slot->cuda = cuda;
   slot->viewWidth = d->viewWidth;
@@ -949,7 +1049,7 @@ bool VideoPlayer::open(const QString &path, const Options &options) {
         static_cast<Impl *>(data)->poll();
         return G_SOURCE_CONTINUE;
       },
-      d.get());
+      d);
   // A failure arrives as an error message on the bus.
   Control::set(d->control, GST_STATE_PAUSED);
   return true;
@@ -979,7 +1079,10 @@ void VideoPlayer::close() {
   d->missingVideoDecoder.clear();
   d->info.clear();
   d->videoBin = nullptr;
+  d->sawFrame = false;
   d->duration = d->lastFrameUs = -1;
+  if (d->brokenHardware < 2)
+    allowHardware(true);
 }
 
 bool VideoPlayer::isOpen() const { return d->pipe; }

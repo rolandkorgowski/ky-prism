@@ -6,6 +6,7 @@ builds (./run.sh build, test) keep them as errors; ./run.sh install must not.
 """
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -28,7 +29,7 @@ class BuildFlags(unittest.TestCase):
     def test_install_builds_without_werror(self):
         script = (ROOT / 'run.sh').read_text(encoding='utf-8')
         self.assertIn('-DPRISM_WERROR="$werror"', script)
-        self.assertIn('if [ "$1" = install ] || [ "${PRISM_WERROR:-1}" = 0 ]; then werror=OFF; fi', script)
+        self.assertRegex(script, r'if \[ "\$1" = install \][^\n]*; then werror=OFF; lenient=1; fi')
 
     def test_a_too_old_compiler_gets_a_clear_message(self):
         for name in ('CMakeLists.txt', 'publication/templates/CMakeLists.txt'):
@@ -38,30 +39,44 @@ class BuildFlags(unittest.TestCase):
             self.assertLess(check, cmake.index('find_package('), name)
             self.assertIn('CXX=g++-13 ./run.sh install', cmake)
 
-    def run_build(self, action, compiler='g++ 13', fails='', enabled=True):
-        """run.sh's configure_and_build with a recorded cmake; its calls."""
+    def run_build(self, action, compiler='c++ (X) 13', fails='', enabled=True, others=(), refuses=''):
+        """run.sh's configure_and_build with a recorded cmake; its calls.
+        `fails` is a shell pattern of "target compiler options" that fail to
+        compile, `refuses` one of the options that cannot be configured."""
         script = (ROOT / 'run.sh').read_text(encoding='utf-8')
-        function = script[script.index('configure_and_build() {'):]
-        function = function[:function.index('\n}\n') + 3]
+        functions = script[script.index('compiler_line() {'):script.index('nvidia_env() {')]
         root = self.root
         (root / 'build').mkdir(exist_ok=True)
-        (root / 'cxx').write_text(f'#!/bin/sh\necho "{compiler}"\n')
-        (root / 'cmake').write_text(
-            '#!/bin/sh\necho "$*" >> "$LOG"\n'
+        tools = root / 'bin'
+        tools.mkdir(exist_ok=True)
+        # Only these: whatever compilers this computer has must not matter.
+        for name in ('sh', 'cat', 'grep', 'head', 'sed', 'tr'):
+            if not (tools / name).exists():
+                (tools / name).symlink_to(shutil.which(name))
+        for name, line in (('c++', compiler), *others):
+            (tools / name).write_text(f'#!/bin/sh\necho "{line}"\n')
+        (tools / 'cmake').write_text(
+            '#!/bin/sh\necho "${CXX:-c++} $*" >> "$LOG"\n'
             'case "$*" in\n'
-            f'  *--build*) grep -q NVJPEG=OFF "$LOG" || [ -z "{fails}" ] || exit 1 ;;\n'
-            '  *) echo "CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT" > "$ROOT/build/CMakeCache.txt" ;;\n'
+            '  *--build*)\n'
+            '    target=all; case "$*" in *--target*) target=${*##*--target } ;; esac\n'
+            '    options=$(cat "$ROOT/options")\n'
+            f'    case "$target ${{CXX:-c++}} $options" in {fails or "nothing"}) exit 1 ;; esac ;;\n'
+            f'  {refuses or "nothing"}) exit 1 ;;\n'
+            '  *) echo "CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT" > "$ROOT/build/CMakeCache.txt"; echo "$*" > "$ROOT/options" ;;\n'
             'esac\n')
-        for name in ('cxx', 'cmake'):
-            (root / name).chmod(0o755)
+        for path in tools.iterdir():
+            if not path.is_symlink():
+                path.chmod(0o755)
         (root / 'build/nvjpeg-build.json').write_text('{"enabled":%s}\n' % str(enabled).lower())
         log = root / 'log'
         log.write_text('')
-        env = {'PATH': f'{root}:/usr/bin:/bin', 'LOG': str(log), 'ROOT': str(root),
-               'CXX': str(root / 'cxx')}
         done = subprocess.run(
-            ['sh', '-euc', f'root="{root}"; jobs() {{ echo 1; }}; say() {{ :; }}\n{function}\n'
-                           f'configure_and_build {action}'], env=env)
+            [shutil.which('sh'), '-uc', f'root="{root}"; build="$root/build"; jobs() {{ echo 1; }}; say() {{ :; }}\n{functions}\n'
+                                        f'configure_and_build {action} || exit 1; echo "$tests"'],
+            env={'PATH': str(tools), 'LOG': str(log), 'ROOT': str(root)}, capture_output=True, text=True)
+        self.assertEqual(done.stderr, '')
+        self.tests = done.stdout.strip()
         return done.returncode, log.read_text().splitlines()
 
     def setUp(self):
@@ -73,17 +88,83 @@ class BuildFlags(unittest.TestCase):
         fresh = lambda **how: '--fresh' in self.run_build('install', **how)[1][0]
         self.assertFalse(fresh(), 'nothing was built yet')
         self.assertFalse(fresh(), 'the same compiler')
-        self.assertTrue(fresh(compiler='g++ 16'), 'after an update of the system')
-        self.assertFalse(fresh(compiler='g++ 16'))
+        self.assertTrue(fresh(compiler='c++ (X) 16'), 'after an update of the system')
+        self.assertFalse(fresh(compiler='c++ (X) 16'))
+
+    def test_a_good_build_is_one_build(self):
+        code, calls = self.run_build('install')
+        self.assertEqual((code, len(calls), self.tests), (0, 2, 'all'))
 
     def test_the_card_module_never_stops_an_install(self):
-        code, calls = self.run_build('install', fails='yes')
-        self.assertEqual(code, 0)
-        self.assertEqual(sum('--build' in call for call in calls), 2)
-        self.assertTrue(any('-DPRISM_WITH_NVJPEG=OFF' in call for call in calls))
-        # A developer sees the failure, and so does who has no such module.
-        self.assertNotEqual(self.run_build('build', fails='yes')[0], 0)
-        self.assertNotEqual(self.run_build('install', fails='yes', enabled=False)[0], 0)
+        fails = '"all "*NVJPEG=AUTO*|prism_nvjpeg*'
+        code, calls = self.run_build('install', fails=fails)
+        self.assertEqual((code, self.tests), (0, 'all'))
+        self.assertIn('-DPRISM_WITH_NVJPEG=OFF', calls[-2])
+        self.assertNotIn('QT_LEGACY=OFF', calls[-2])
+        # A developer sees the failure.
+        code, calls = self.run_build('build', fails=fails)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(sum('--build' in call for call in calls), 1)
+
+        # nvcc refuses the compiler while CMake is still looking around.
+        code, calls = self.run_build('install', refuses='*NVJPEG=AUTO*')
+        self.assertEqual((code, self.tests, len(calls)), (0, 'all', 3))
+        self.assertNotEqual(self.run_build('build', refuses='*NVJPEG=AUTO*')[0], 0)
+        self.assertNotEqual(self.run_build('install', refuses='-S*')[0], 0)
+
+    def test_what_is_not_installed_never_stops_an_install(self):
+        # The previous Qt window: the card's decoder stays.
+        code, calls = self.run_build('install', fails='"all "*-UPRISM_BUILD_QT_LEGACY*')
+        self.assertEqual((code, self.tests), (0, 'all'))
+        self.assertFalse(any('NVJPEG=OFF' in call for call in calls))
+        # Some other test program: those that guard the user's files remain.
+        code, calls = self.run_build('install', fails='"all "*')
+        self.assertEqual((code, self.tests), (0, 'basic'))
+        for name in ('prism-test', 'prism-file-copy-test', 'prism-file-trash-test', 'prism-duplicates-test'):
+            self.assertTrue(any(call.endswith('--target ' + name) for call in calls), name)
+        # One of these does not compile: nothing is installed untested.
+        self.assertNotEqual(self.run_build('install', fails='"all "*|prism-file-trash-test*')[0], 0)
+
+    def test_another_installed_compiler_is_tried(self):
+        others = (('g++-15', 'g++-15 (X) 16'), ('clang++', 'clang version 21'))
+        fails = '"all c++ "*|"ky-prism c++ "*'
+        code, calls = self.run_build('install', compiler='c++ (X) 16', fails=fails, others=others, enabled=False)
+        self.assertEqual((code, self.tests), (0, 'all'))
+        self.assertFalse(any(call.startswith('g++-15 ') for call in calls), 'the same compiler by another name')
+        self.assertTrue(calls[-1].startswith('clang++ --build'))
+        self.assertIn('--fresh', calls[-2])
+        # Nothing helps: the install ends with an error, not with half a program.
+        self.assertNotEqual(self.run_build('install', fails='*', others=others)[0], 0)
+
+    def test_the_basic_tests_exist(self):
+        script = (ROOT / 'run.sh').read_text(encoding='utf-8')
+        cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
+        names = re.search(r"^basic_tests='([^']+)'", script, re.M)[1].split()
+        self.assertGreaterEqual(set(names), {'file_copy', 'file_trash', 'duplicates'})
+        for name in names:
+            program = 'prism-test' if name == 'decode' else f"prism-{name.replace('_', '-')}-test"
+            self.assertIn(f'add_test(NAME {name} COMMAND {program})', cmake)
+
+    def test_an_older_compiler_links_with_newer_libraries(self):
+        for name in ('CMakeLists.txt', 'publication/templates/CMakeLists.txt'):
+            cmake = (ROOT / name).read_text(encoding='utf-8')
+            self.assertLess(cmake.index('add_link_options(-Wl,--allow-shlib-undefined)'), cmake.index('add_library('), name)
+            self.assertIn('list(REMOVE_ITEM flags -fopenmp)', cmake, name)
+
+    def test_both_build_definitions_have_the_same_sources(self):
+        lists = []
+        for name in ('CMakeLists.txt', 'publication/templates/CMakeLists.txt'):
+            cmake = (ROOT / name).read_text(encoding='utf-8')
+            blocks = [re.search(rf'add_library\({library} STATIC([^)]*)\)', cmake)[1].split()
+                      for library in ('prism_engine', 'prism_gtk')]
+            lists.append([sorted(block) for block in blocks])
+        self.assertEqual(*lists)
+
+    def test_a_program_for_others_is_not_tuned_to_this_computer(self):
+        script = (ROOT / 'run.sh').read_text(encoding='utf-8')
+        self.assertRegex(script, r'if \[ "\$action" = binarka \]; then[^}]*?unset CXXFLAGS CFLAGS CPPFLAGS LDFLAGS')
+        for name in ('CMakeLists.txt', 'publication/templates/CMakeLists.txt'):
+            self.assertNotRegex((ROOT / name).read_text(encoding='utf-8'), r'-m(arch|cpu|tune)=')
 
 
 if __name__ == '__main__':

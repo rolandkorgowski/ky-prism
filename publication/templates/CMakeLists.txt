@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KyPrism VERSION 0.25.0 LANGUAGES CXX)
+project(KyPrism VERSION 0.26.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
@@ -11,19 +11,40 @@ if((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_
  message(FATAL_ERROR "ky-prism wymaga GCC 11 lub Clang 16 albo nowszego (jest ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}). "
   "Zainstaluj nowszy, np. g++-13, i uruchom: CXX=g++-13 ./run.sh install")
 endif()
+# The system's libraries may be made by a newer GCC than the one chosen here
+# (CXX=g++-13 where Qt comes from GCC 15). Its own, older C++ library lacks what
+# they need, and the linker would refuse. The program loads the system's newer
+# one, which has everything; what our own code lacks is still an error.
+include(CheckLinkerFlag)
+check_linker_flag(CXX "-Wl,--allow-shlib-undefined" PRISM_SHLIB_UNDEFINED)
+if(PRISM_SHLIB_UNDEFINED)
+ add_link_options(-Wl,--allow-shlib-undefined)
+endif()
 set(CMAKE_AUTOMOC ON)
 # GTK 4 window; the decoder/cache/file engine uses only non-visual Qt modules.
 # Qt Widgets is needed solely by the optional legacy front end and its tests.
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Concurrent)
 find_package(Qt6 6.4 QUIET COMPONENTS Widgets OpenGLWidgets Test)
+# Qt's keywords collide with GLib's headers; the code uses Q_SIGNALS/Q_EMIT.
+add_compile_definitions(QT_NO_KEYWORDS)
 find_package(PkgConfig REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(VIPS REQUIRED IMPORTED_TARGET vips-cpp>=8.12)
 pkg_check_modules(RAW REQUIRED IMPORTED_TARGET libraw>=0.20)
+# libraw.pc names -fopenmp, needed only with the static library. Clang would ask
+# for its own OpenMP package because of it.
+foreach(property INTERFACE_LINK_LIBRARIES INTERFACE_LINK_OPTIONS INTERFACE_COMPILE_OPTIONS)
+ get_target_property(flags PkgConfig::RAW ${property})
+ if(flags)
+  list(REMOVE_ITEM flags -fopenmp)
+  set_property(TARGET PkgConfig::RAW PROPERTY ${property} "${flags}")
+ endif()
+endforeach()
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.12)
 pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
+pkg_check_modules(GTK4_UNIX_PRINT REQUIRED IMPORTED_TARGET gtk4-unix-print)
 option(PRISM_BUILD_QT_LEGACY "Build the previous Qt Widgets front end (ky-prism-qt) and its tests" ON)
 if(PRISM_BUILD_QT_LEGACY AND NOT (Qt6Widgets_FOUND AND Qt6OpenGLWidgets_FOUND AND Qt6Test_FOUND))
   message(STATUS "Qt Widgets/OpenGLWidgets/Test not found: legacy Qt front end and its tests are skipped")
@@ -33,7 +54,7 @@ add_library(prism_engine STATIC
   src/raster_source.cpp src/language.cpp src/document.cpp src/prefetch.cpp
   src/thumbnail_cache.cpp src/thumbnail_disk.cpp src/nvjpeg_backend.cpp
   src/jpeg_file.cpp src/jpeg_parallel.cpp src/jpeg_pieces.cpp src/tiff_rows.cpp
-  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/turned_copy.cpp
+  src/pixel_simd.cpp src/favorites.cpp src/file_ops_core.cpp src/turned_copy.cpp src/print_layout.cpp
   src/video_source.cpp src/path_probe.cpp src/exit_deadline.cpp
   src/system_memory.cpp src/ask_pass.cpp src/sftp_place.cpp src/sftp_link.cpp
   src/server_files.cpp src/duplicate_list.cpp)
@@ -42,10 +63,17 @@ target_link_libraries(prism_engine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent Pkg
 add_library(prism_gtk STATIC
   src/gtk/window.cpp src/gtk/photo_view.cpp src/gtk/library_pane.cpp
   src/gtk/dialogs.cpp src/gtk/duplicates.cpp src/gtk/table.cpp src/gtk/theme.cpp src/gtk/icons.cpp
-  src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/server.cpp src/gtk/video_view.cpp)
+  src/gtk/ui_text.cpp src/gtk/settings.cpp src/gtk/print.cpp src/gtk/server.cpp
+  src/gtk/video_view.cpp src/gtk/video_player.cpp)
 set_target_properties(prism_gtk PROPERTIES AUTOMOC OFF)
 target_include_directories(prism_gtk PUBLIC src src/gtk)
-target_link_libraries(prism_gtk PUBLIC prism_engine PkgConfig::GTK4 PkgConfig::EPOXY)
+target_link_libraries(prism_gtk PUBLIC prism_engine PkgConfig::GTK4 PkgConfig::GTK4_UNIX_PRINT PkgConfig::EPOXY)
+# Without GStreamer's development files the video page offers another program.
+pkg_check_modules(GSTREAMER QUIET IMPORTED_TARGET gstreamer-1.0>=1.20 gstreamer-app-1.0>=1.20 gstreamer-video-1.0>=1.20)
+if(GSTREAMER_FOUND)
+  target_link_libraries(prism_gtk PUBLIC PkgConfig::GSTREAMER)
+  target_compile_definitions(prism_gtk PUBLIC PRISM_HAVE_GSTREAMER=1)
+endif()
 target_compile_definitions(prism_gtk PUBLIC PRISM_VERSION="${PROJECT_VERSION}")
 add_executable(ky-prism src/gtk/main.cpp)
 set_target_properties(ky-prism PROPERTIES AUTOMOC OFF)

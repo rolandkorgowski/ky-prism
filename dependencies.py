@@ -16,6 +16,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -34,7 +35,7 @@ PACKAGES = {
     'arch': ['base-devel', 'cmake', 'pkgconf', 'python', 'qt6-base', 'gtk4', 'libepoxy', 'libvips', 'libheif', 'libraw',
              'libglvnd', 'libjpeg-turbo', 'lcms2', 'zlib', 'util-linux', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
     'debian': ['build-essential', 'cmake', 'pkg-config', 'python3', 'qt6-base-dev', 'qt6-base-dev-tools',
-               'libqt6opengl6-dev', 'libgtk-4-dev', 'libepoxy-dev', 'libvips-dev', 'libheif-plugin-libde265',
+               'libgtk-4-dev', 'libepoxy-dev', 'libvips-dev', 'libheif-plugin-libde265',
                'libraw-dev', 'liblcms2-dev',
                'libjpeg-dev', 'zlib1g-dev', 'libglvnd-dev', 'libegl-dev', 'libgl-dev', 'util-linux', 'udisks2',
                'desktop-file-utils', 'xdg-utils'],
@@ -56,6 +57,31 @@ PACKAGES = {
                 'desktop-file-utils', 'xdg-utils'],
 }
 
+# HEIC and AVIF photos: a module of libvips in a package of its own on Fedora
+# and Enterprise Linux. libvips only suggests it, and weak dependencies are off.
+PHOTO_PACKAGES = {'fedora': ['vips-heif'], 'rhel': ['vips-heif']}
+
+# Films decoded by AMD's and Intel's graphics: the VA-API driver, by the maker
+# of the graphics (Intel: new and old models). Without it the processor decodes
+# them. Names a release does not have are left out. NVIDIA brings its own.
+GRAPHICS_PACKAGES = {
+    'arch': {'AMD': ['mesa'], 'Intel': ['intel-media-driver', 'libva-intel-driver']},
+    'debian': {'AMD': ['mesa-va-drivers'], 'Intel': ['intel-media-va-driver', 'i965-va-driver']},
+    'fedora': {'AMD': ['mesa-va-drivers'], 'Intel': ['libva-intel-media-driver', 'intel-media-driver']},
+    'rhel': {'AMD': ['mesa-va-drivers'], 'Intel': ['libva-intel-media-driver', 'intel-media-driver']},
+}
+GRAPHICS_MAKERS = {'0x1002': 'AMD', '0x8086': 'Intel', '0x10de': 'NVIDIA'}
+
+# A ready program (./run.sh binarka) needs the libraries it was linked with
+# (their packages are written down when it is built) and these.
+RUNTIME_PACKAGES = {
+    'arch': ['libheif', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
+    'debian': ['libheif-plugin-libde265', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
+    'fedora': ['vips-heif', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
+    'rhel': ['vips-heif', 'udisks2', 'desktop-file-utils', 'xdg-utils'],
+    'freebsd': ['desktop-file-utils', 'xdg-utils'],
+    'openbsd': ['desktop-file-utils', 'xdg-utils'],
+}
 
 # Video preview, per family. Installing GTK never brings the codecs and weak
 # dependencies are off, so every plugin package is named. ky-prism plays with
@@ -256,8 +282,17 @@ def plan(kind=None):
     return command_for(kind, PACKAGES[kind])
 
 
+class Environment(dict):
+    """The user's environment for a system tool. It may hold passwords and
+    addresses, so it never shows in an error message or a log."""
+
+    def __repr__(self):
+        return '<Environment>'
+
+
 def _query(command):
-    return subprocess.run(command, capture_output=True, text=True, timeout=300, env=dict(os.environ, LC_ALL='C'))
+    return subprocess.run(command, capture_output=True, text=True, timeout=300,
+                          env=Environment(os.environ, LC_ALL='C'))
 
 
 def installed(kind, names):
@@ -300,6 +335,80 @@ def available(kind, names, cached=False):
     except (OSError, subprocess.SubprocessError):
         pass
     return list(names)
+
+
+def owners(kind, paths):
+    """Packages that carry these files, in order; files of no package (the
+    base system of the BSDs) are left out."""
+    result = []
+    for path in paths:
+        # Merged /usr: the package may name the same file without the prefix.
+        real = os.path.realpath(path)
+        names = list(dict.fromkeys([real, str(path), real.removeprefix('/usr')]))
+        for name in names:
+            command = {'debian': ['dpkg-query', '-S', name], 'arch': ['pacman', '-Qqo', name],
+                       'fedora': ['rpm', '-qf', '--qf', '%{NAME}\n', name],
+                       'rhel': ['rpm', '-qf', '--qf', '%{NAME}\n', name],
+                       'freebsd': ['pkg', 'which', '-q', name], 'openbsd': ['pkg_info', '-E', name]}[kind]
+            try:
+                run = _query(command)
+            except (OSError, subprocess.SubprocessError):
+                return result
+            lines = [line for line in run.stdout.splitlines() if line.strip()]
+            if run.returncode or not lines:
+                continue
+            if kind == 'debian':
+                # "libc6:amd64: /path"; diversions have lines of their own.
+                lines = [line for line in lines if not line.startswith('diversion ')]
+                package = lines[0].split(': ')[0].split(',')[0].split(':')[0] if lines else ''
+            elif kind == 'openbsd':
+                package = lines[0].split(': ')[-1]
+            else:
+                package = lines[0]
+            if kind in ('freebsd', 'openbsd'):
+                package = re.sub(r'-\d.*$', '', package.strip())  # name-version
+            if package.strip() and package.strip() not in result:
+                result.append(package.strip())
+            break
+    return result
+
+
+def photo_plan(kind, cached=False):
+    """The command that adds the packages for HEIC and AVIF, or None."""
+    names = PHOTO_PACKAGES.get(kind, [])
+    have = installed(kind, names) if names else set()
+    names = [name for name in names if name not in have]
+    names = available(kind, names, cached) if names else []
+    return command_for(kind, names) if names else None
+
+
+def graphics():
+    """Makers of the graphics in this computer (Linux), e.g. {'AMD', 'NVIDIA'}."""
+    makers = set()
+    for path in Path('/sys/class/drm').glob('card*/device/vendor'):
+        try:
+            makers.add(GRAPHICS_MAKERS.get(path.read_text().strip(), ''))
+        except OSError:
+            pass
+    return makers - {''}
+
+
+def graphics_plan(kind, cached=False):
+    """The command that adds the films' drivers for AMD and Intel, or None."""
+    packages = GRAPHICS_PACKAGES.get(kind, {})
+    names = [name for maker in sorted(graphics()) for name in packages.get(maker, [])]
+    have = installed(kind, names) if names else set()
+    names = [name for name in names if name not in have]
+    names = available(kind, names, cached) if names else []
+    return command_for(kind, names) if names else None
+
+
+def extras(kind, cached=False):
+    """Packages that make more photos and films work well. Each is optional:
+    what for, and the command. Asked for only where they are missing."""
+    plans = (('Zdjęcia HEIC i AVIF', photo_plan(kind, cached)),
+             ('Filmy na grafice AMD i Intel (sterownik VA-API)', graphics_plan(kind, cached)))
+    return [(what, command) for what, command in plans if command]
 
 
 def video_plan(kind, cached=False):
@@ -503,6 +612,8 @@ def main():
     shown = (['doas'] if kind == 'openbsd' else ['sudo']) if os.geteuid() else []
     if args.action == 'video':
         report_video(kind, video_missing(kind), shown)
+        for what, command in extras(kind, cached=True):
+            print(what + ' (opcjonalnie): ' + shlex.join([*shown, *command]))
         return
     if args.action == 'remote':
         report_remote(kind, remote_missing(), shown)
@@ -533,6 +644,9 @@ def main():
               + ' && '.join(rhel_repo_commands(rhel_major())))
     gaps = video_missing(kind)
     video = report_video(kind, gaps, shown)
+    more = extras(kind, cached=True)
+    for what, command in more:
+        print(what + ' (opcjonalnie): ' + shlex.join([*shown, *command]))
     if args.action != 'install':
         report_remote(kind, remote_missing(), shown)
     if args.action == 'plan':
@@ -541,7 +655,7 @@ def main():
         if needed:
             sys.exit(2)
         return
-    if not needed and not video:
+    if not needed and not video and not more:
         offer_remote(kind, shown, args.no_root and os.geteuid())
         return
     if args.no_root and os.geteuid():
@@ -559,6 +673,9 @@ def main():
     # only with --repozytoria.
     if needed:
         run_root(prefix, plan(kind))
+    for what, command in extras(kind):
+        if run_root(prefix, command, check=False).returncode:
+            print('Uwaga: nie udało się zainstalować pakietów: ' + what + '. Reszta programu działa bez nich.')
     if gaps:
         # Asked again: the package lists or repositories may have changed.
         video = video_plan(kind)

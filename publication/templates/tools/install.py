@@ -25,7 +25,7 @@ MODULES = {'gtk4':'4.12','epoxy':'1','Qt6Core':'6.4','Qt6Gui':'6.4','Qt6Concurre
            'vips-cpp':'8.12','libraw':'0.20','gl':'1','egl':'1','zlib':'1'}
 COMMANDS = ('cmake','g++','make','pkg-config','lsblk','udisksctl','update-desktop-database')
 APT = ['build-essential','cmake','pkg-config','python3','qt6-base-dev','qt6-base-dev-tools',
-       'libqt6opengl6-dev','libgtk-4-dev','libepoxy-dev','libvips-dev',
+       'libgtk-4-dev','libepoxy-dev','libvips-dev',
        'libheif-plugin-libde265','libraw-dev',
        'liblcms2-dev','libjpeg-dev','libtiff-dev','zlib1g-dev','libglvnd-dev',
        'libegl-dev','libgl-dev','libgl1-mesa-dri','util-linux','udisks2',

@@ -1,10 +1,12 @@
 #include "photo_view.h"
 #include "document.h"
+#include "gpu_name.h"
 #include "icons.h"
 #include "language.h"
 #include "nvjpeg_backend.h"
 #include "photo_turn.h"
 #include "shaders.h"
+#include "system_memory.h"
 #include "theme.h"
 #include "ui_text.h"
 #include <epoxy/gl.h>
@@ -53,7 +55,8 @@ struct PhotoView::Impl : QObject {
   GLuint program = 0, vao = 0, vbo = 0;
   GLint photoUniform = -1, opacityUniform = -1;
   std::map<QString, Texture> textures;
-  static constexpr quint64 fullGpuLimit = 768ULL * 1024 * 1024;
+  // What this graphics may hold; less for a while when it runs out of memory.
+  quint64 fullGpuLimit = GpuName::textureLimit(GpuName::Kind::Other, 0);
   quint64 gpuLimit = fullGpuLimit, gpuBytes = 0, clock = 0,
           generation = 0;
   int fbWidth = 0, fbHeight = 0, simulatedFailures = 0;
@@ -206,6 +209,9 @@ struct PhotoView::Impl : QObject {
               " • " +
               QString::fromLatin1(
                   reinterpret_cast<const char *>(glGetString(GL_RENDERER)));
+    fullGpuLimit = GpuName::textureLimit(GpuName::kind(gpuName),
+                                         SystemMemory::now().totalKiB);
+    gpuLimit = std::min(gpuLimit, fullGpuLimit);
     QString log;
     const QByteArray vertexSource = shaderSource(PrismShaders::vertex),
                      fragmentSource = shaderSource(PrismShaders::fragment);
@@ -1063,7 +1069,7 @@ void PhotoView::open(const QString &path, const QString &displayProfile,
   if (d->outOfMemory)
     d->failed = d->outOfMemory = false;
   d->noDetail = false;
-  d->gpuLimit = Impl::fullGpuLimit;
+  d->gpuLimit = d->fullGpuLimit;
   if (d->failed) {
     d->setLoading(false);
     d->emitStatus("GPU nie jest gotowe. Sprawdź obsługę OpenGL 3.3 i uruchom "
@@ -1232,5 +1238,9 @@ QImage PhotoView::framebuffer() {
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, d->fbWidth, d->fbHeight, GL_RGBA, GL_UNSIGNED_BYTE,
                image.bits());
-  return image.mirrored(false, true);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+  return image.flipped(Qt::Vertical);
+#else
+  return image.mirrored(false, true); // newer versions of Qt will drop it
+#endif
 }
