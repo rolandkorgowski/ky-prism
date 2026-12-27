@@ -46,7 +46,7 @@ Sprawdzone 2026-12-27 na filmach 1080p, 30 klatek na sekundę.
 | Miniatury JPEG na karcie | 2 Mpx: 5–6 ms zamiast 11–14 ms; 12 Mpx: 10–16 zamiast 18–26; 48 Mpx: 30–53 zamiast 42–77 | zostaje |
 | Miniatury filmów przez NVDEC | jedna klatka: karta 182–204 ms, procesor 37–69 ms, bo samo uruchomienie CUDA trwa dłużej | procesor |
 | Motion JPEG przez `nvjpegdec` | 4K: 26 % rdzenia zamiast 37 %. Nie zna 4:2:2 i 4:4:4; taki film startuje wtedy 160 ms zamiast 85–90 ms | procesor |
-| HEIC i AVIF przez NVDEC | nie szybciej niż FFmpeg na rdzeniach; uszkodzeń pliku zwykle nie zgłasza (niżej) | nie |
+| HEIC i AVIF przez NVDEC | jedno zdjęcie: nie szybciej niż FFmpeg na rdzeniach; cały folder: do 2,5 raza szybciej i mniej pracy procesora; uszkodzeń zwykle nie zgłasza (niżej) | do decyzji, tylko dla miniatur |
 | nvImageCodec | dla JPEG używa tego samego nvJPEG; dochodzi zależność spoza systemu | nie |
 | Bezpośrednie wywołania Video Codec SDK (NVDECODE) | `nvcodec` używa tego samego NVDEC; doszłoby własne czytanie plików i synchronizacja dźwięku | nie |
 | Vulkan Video, `nvidia-vaapi-driver` | inna droga do tego samego NVDEC | nie |
@@ -83,8 +83,21 @@ w telefonie: siatka kafelków HEVC 512×512, 8 bitów, 4:2:0.
 - Próba nie obejmowała obrotu, profilu kolorów, 10 bitów ani prawdziwego pliku
   z telefonu.
 
-Wniosek: gdyby to robić, to przez FFmpeg na rdzeniach, bo działa tak samo na
-AMD i Intelu, a libheif zostaje dla wszystkiego, co nietypowe.
+Cały folder, czyli wiele zdjęć naraz w tle (48 zdjęć 12 Mpx, jedno zdjęcie na
+rdzeń):
+
+| Plik, ile naraz | Rdzenie | Karta |
+| --- | --- | --- |
+| 1,5 MB, 2 naraz | 8 zdjęć/s, 246 ms procesora na zdjęcie | 20 zdjęć/s, 72 ms |
+| 1,5 MB, 4 naraz | 16 zdjęć/s, 253 ms | 35 zdjęć/s, 74 ms |
+| 0,3 MB, 4 naraz | 34 zdjęcia/s, 117 ms | 37 zdjęć/s, 74 ms |
+
+Wniosek: oglądane zdjęcie przez FFmpeg na rdzeniach, bo działa tak samo na AMD
+i Intelu, a libheif zostaje dla wszystkiego, co nietypowe. Karta ma sens przy
+miniaturach w tle, bo zostawia rdzenie wolne, ale najpierw trzeba umieć
+wykryć uszkodzony plik. Zdjęcia z telefonu zwykle mają w środku małą
+miniaturę, z której libvips korzysta, więc zysk w prawdziwym folderze trzeba
+dopiero zmierzyć.
 
 AVIF przyspieszył bez zmian w programie: z pakietem `libheif-plugin-dav1d`
 libheif sam wybiera szybszy dekoder. 12 Mpx: 107 ms zamiast 250 ms, miniatura
