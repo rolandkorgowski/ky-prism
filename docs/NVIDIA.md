@@ -46,8 +46,7 @@ Sprawdzone 2026-12-27 na filmach 1080p, 30 klatek na sekundę.
 | Miniatury JPEG na karcie | 2 Mpx: 5–6 ms zamiast 11–14 ms; 12 Mpx: 10–16 zamiast 18–26; 48 Mpx: 30–53 zamiast 42–77 | zostaje |
 | Miniatury filmów przez NVDEC | jedna klatka: karta 182–204 ms, procesor 37–69 ms, bo samo uruchomienie CUDA trwa dłużej | procesor |
 | Motion JPEG przez `nvjpegdec` | 4K: 26 % rdzenia zamiast 37 %. Nie zna 4:2:2 i 4:4:4; taki film startuje wtedy 160 ms zamiast 85–90 ms | procesor |
-| HEIC przez NVDEC | samo dekodowanie 12 Mpx: 7 ms; dzisiaj całe zdjęcie 160 ms, 48 Mpx 599 ms (libheif z libde265). Zwykły FFmpeg na procesorze: 15 i 52 ms | do decyzji: wolna jest biblioteka, nie brak karty |
-| AVIF przez NVDEC | dzisiaj 12 Mpx 248 ms (libheif z libaom). Szybszy dekoder dav1d jest w pakiecie i libheif sam go wybiera | najpierw pakiet `libheif-plugin-dav1d`, potem pomiar |
+| HEIC i AVIF przez NVDEC | nie szybciej niż FFmpeg na rdzeniach; uszkodzeń pliku zwykle nie zgłasza (niżej) | nie |
 | nvImageCodec | dla JPEG używa tego samego nvJPEG; dochodzi zależność spoza systemu | nie |
 | Bezpośrednie wywołania Video Codec SDK (NVDECODE) | `nvcodec` używa tego samego NVDEC; doszłoby własne czytanie plików i synchronizacja dźwięku | nie |
 | Vulkan Video, `nvidia-vaapi-driver` | inna droga do tego samego NVDEC | nie |
@@ -58,6 +57,35 @@ Sprawdzone 2026-12-27 na filmach 1080p, 30 klatek na sekundę.
 
 Numerów najnowszych wersji bibliotek NVIDII tu nie ma, bo szybko się
 starzeją. Przed użyciem nowej sprawdź dokumentację producenta.
+
+## HEIC i AVIF: próba poza programem (2026-12-27)
+
+Osobny program testowy, silnik bez zmian. Czas od pliku w pamięci do gotowego
+RGB, mediana z 5–7 prób na wolnym komputerze. Pliki zrobione z próbek tak jak
+w telefonie: siatka kafelków HEVC 512×512, 8 bitów, 4:2:0.
+
+| Zdjęcie | Dzisiaj (libheif) | FFmpeg, 8 rdzeni | NVDEC |
+| --- | --- | --- | --- |
+| HEIC 12 Mpx, 0,3 MB | 163 ms | 31 ms | 51 ms |
+| HEIC 12 Mpx, 1,5 MB | 207 ms | 54 ms | 60 ms |
+| HEIC 24 Mpx, 4,7 MB | 493 ms | 130 ms | 116 ms |
+| HEIC 48 Mpx, 1,5 MB | 595 ms | 130 ms | 165 ms |
+| AVIF 12 Mpx, 0,7 MB | 250 ms | 71 ms | 77 ms |
+
+- NVDEC doliczyłby raz 70–105 ms na uruchomienie CUDA.
+- FFmpeg i NVDEC dają te same piksele. Od dzisiejszego obrazu różnią się średnio
+  o 0,1–0,6 stopnia z 255, najwięcej o 52, przez inną zamianę kolorów.
+- Więcej wątków w samym libheif prawie nie pomaga (12 Mpx: 128 ms zamiast 174 ms
+  przy 16 wątkach zamiast 4), a w AVIF nie zmienia nic.
+- 25 000 uszkodzonych plików, z tego 14 600 pod AddressSanitizer i UBSan: bez
+  błędów pamięci i wycieków. FFmpeg odrzucił 72 % plików HEIC, NVDEC 38 %.
+- `ffmpeg` jako osobny proces się nie nadaje: z siatki HEIC oddaje jeden kafelek.
+- Próba nie obejmowała obrotu, profilu kolorów, 10 bitów ani prawdziwego pliku
+  z telefonu.
+
+Wniosek: gdyby to robić, to przez FFmpeg na rdzeniach, bo działa tak samo na
+AMD i Intelu, a libheif zostaje dla wszystkiego, co nietypowe. Dla AVIF szybszy
+dekoder dav1d jest w pakiecie `libheif-plugin-dav1d` i libheif wybiera go sam.
 
 ## Bez karty NVIDIA (AMD, Intel, grafika zintegrowana)
 
