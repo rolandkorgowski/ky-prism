@@ -2,6 +2,18 @@
 
 Raporty `reports/…` wymienione niżej są lokalnymi logami z testów i nie są publikowane w repozytorium.
 
+## 0.26.2 — instalacja na Arch, Omarchy i Fedorze
+
+- Wersje 0.26.0 i 0.26.1 kompilowały się na Omarchy, a potem zatrzymywały
+  instalację na trzech testach `test_build_flags`. Błąd był w samym teście:
+  jego udawany `cmake` używał zapisu `${*##…}`, który bash (czyli `sh` na Arch
+  i Fedorze) rozumie inaczej niż dash na Ubuntu. Program i kompilacja były dobre.
+- Test działa teraz tak samo w każdej powłoce, a nowy test uruchamia funkcje
+  `run.sh` w każdej zainstalowanej: dash, bash, ash i ksh.
+- Sprawdzanie źródeł i samego skryptu nie zatrzymuje już instalacji: wypisuje
+  błąd i idzie dalej. Testy programu, instalatora i kopii ustawień nadal muszą
+  przejść.
+
 ## 0.26.1 — szybsze zdjęcia AVIF na Ubuntu i Debianie
 
 - Instalator proponuje pakiet `libheif-plugin-dav1d`. libheif sam wybiera

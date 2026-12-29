@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildFlags(unittest.TestCase):
+    shell = shutil.which('sh')
+
     def test_werror_only_through_the_option(self):
         cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
         self.assertIn('option(PRISM_WERROR ', cmake)
@@ -43,8 +45,6 @@ class BuildFlags(unittest.TestCase):
         """run.sh's configure_and_build with a recorded cmake; its calls.
         `fails` is a shell pattern of "target compiler options" that fail to
         compile, `refuses` one of the options that cannot be configured."""
-        script = (ROOT / 'run.sh').read_text(encoding='utf-8')
-        functions = script[script.index('compiler_line() {'):script.index('nvidia_env() {')]
         root = self.root
         (root / 'build').mkdir(exist_ok=True)
         tools = root / 'bin'
@@ -52,14 +52,17 @@ class BuildFlags(unittest.TestCase):
         # Only these: whatever compilers this computer has must not matter.
         for name in ('sh', 'cat', 'grep', 'head', 'sed', 'tr'):
             if not (tools / name).exists():
-                (tools / name).symlink_to(shutil.which(name))
+                (tools / name).symlink_to(self.shell if name == 'sh' else shutil.which(name))
         for name, line in (('c++', compiler), *others):
-            (tools / name).write_text(f'#!/bin/sh\necho "{line}"\n')
+            (tools / name).write_text(f'#!{tools}/sh\necho "{line}"\n')
+        # The target is found with a loop: ${*##pattern} is one string in dash
+        # and a list of arguments in bash, which is sh on Arch and Fedora.
         (tools / 'cmake').write_text(
-            '#!/bin/sh\necho "${CXX:-c++} $*" >> "$LOG"\n'
+            f'#!{tools}/sh\n'
+            'echo "${CXX:-c++} $*" >> "$LOG"\n'
+            'target=all; last=; for word in "$@"; do [ "$last" != --target ] || target=$word; last=$word; done\n'
             'case "$*" in\n'
             '  *--build*)\n'
-            '    target=all; case "$*" in *--target*) target=${*##*--target } ;; esac\n'
             '    options=$(cat "$ROOT/options")\n'
             f'    case "$target ${{CXX:-c++}} $options" in {fails or "nothing"}) exit 1 ;; esac ;;\n'
             f'  {refuses or "nothing"}) exit 1 ;;\n'
@@ -71,13 +74,20 @@ class BuildFlags(unittest.TestCase):
         (root / 'build/nvjpeg-build.json').write_text('{"enabled":%s}\n' % str(enabled).lower())
         log = root / 'log'
         log.write_text('')
-        done = subprocess.run(
-            [shutil.which('sh'), '-uc', f'root="{root}"; build="$root/build"; jobs() {{ echo 1; }}; say() {{ :; }}\n{functions}\n'
-                                        f'configure_and_build {action} || exit 1; echo "$tests"'],
-            env={'PATH': str(tools), 'LOG': str(log), 'ROOT': str(root)}, capture_output=True, text=True)
+        done = self.run_functions(f'say() {{ :; }}; configure_and_build {action} || exit 1; echo "$tests"',
+                                  LOG=str(log), ROOT=str(root))
         self.assertEqual(done.stderr, '')
         self.tests = done.stdout.strip()
         return done.returncode, log.read_text().splitlines()
+
+    def run_functions(self, command, **env):
+        """The functions of run.sh, run by self.shell under the name sh."""
+        script = (ROOT / 'run.sh').read_text(encoding='utf-8')
+        functions = script[script.index('compiler_line() {'):script.index('nvidia_env() {')]
+        tools = self.root / 'bin'
+        return subprocess.run(
+            [str(tools / 'sh'), '-uc', f'root="{self.root}"; build="$root/build"; jobs() {{ echo 1; }}\n{functions}\n{command}'],
+            env={'PATH': str(tools), **env}, capture_output=True, text=True)
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -135,6 +145,61 @@ class BuildFlags(unittest.TestCase):
         self.assertIn('--fresh', calls[-2])
         # Nothing helps: the install ends with an error, not with half a program.
         self.assertNotEqual(self.run_build('install', fails='*', others=others)[0], 0)
+
+    def test_a_check_of_the_sources_never_stops_an_install(self):
+        script = (ROOT / 'run.sh').read_text(encoding='utf-8')
+        sources = re.search(r"^source_tests='([^']+)'", script, re.M)[1].split()
+        present = {path.stem for path in (ROOT / 'tests').glob('test_*.py')}
+        self.assertLessEqual(set(sources), present)
+        self.assertEqual(present - set(sources), {'test_package', 'test_prismctl'}, 'what guards the installed files')
+        tools = self.root / 'bin'
+        tools.mkdir(exist_ok=True)
+        (self.root / 'tests').mkdir(exist_ok=True)
+        for name in present:
+            (self.root / 'tests' / (name + '.py')).touch()
+        if not (tools / 'sh').exists():
+            (tools / 'sh').symlink_to(self.shell)
+        (tools / 'python3').write_text(f'#!{tools}/sh\necho "$*"\ncase "$*" in *$FAILS*) exit 1 ;; esac\n')
+        (tools / 'python3').chmod(0o755)
+
+        def tests(lenient, fails):
+            done = self.run_functions(f'say() {{ echo "SAID $*"; }}; lenient={lenient}; python_tests || exit 1', FAILS=fails)
+            self.assertEqual(done.stderr, '')
+            return done.returncode, done.stdout
+
+        code, output = tests(1, 'nothing')
+        self.assertEqual(code, 0)
+        self.assertNotIn('SAID', output)
+        for name in present:
+            self.assertEqual(output.count(name), 1, name)
+        code, output = tests(1, 'test_build_flags')
+        self.assertEqual(code, 0)
+        self.assertIn('SAID', output)
+        for name in ('test_package', 'test_prismctl'):
+            self.assertEqual(tests(1, name)[0], 1, name)
+        # A developer sees every failure.
+        self.assertEqual(tests(0, 'discover')[0], 1)
+        self.assertEqual(tests(0, 'nothing')[0], 0)
+        self.assertRegex(script, r'(?m)^        python_tests$')
+
+    def test_every_shell_gives_the_same(self):
+        """sh is dash on Ubuntu, bash on Arch and Fedora, ash on FreeBSD, ksh on OpenBSD."""
+        system = self.shell
+        for name in ('dash', 'bash', 'busybox', 'ksh', 'mksh', 'oksh'):
+            shell = shutil.which(name)
+            if not shell or (name == 'busybox' and 'ash' not in subprocess.run(
+                    [shell, '--list'], capture_output=True, text=True).stdout.split()):
+                continue
+            self.shell = shell
+            for scenario in (self.test_another_compiler_starts_the_build_directory_anew, self.test_a_good_build_is_one_build,
+                             self.test_the_card_module_never_stops_an_install, self.test_another_installed_compiler_is_tried,
+                             self.test_what_is_not_installed_never_stops_an_install,
+                             self.test_a_check_of_the_sources_never_stops_an_install):
+                with self.subTest(shell=name, scenario=scenario.__name__):
+                    with tempfile.TemporaryDirectory() as directory:
+                        self.root = Path(directory)
+                        scenario()
+        self.shell = system
 
     def test_the_basic_tests_exist(self):
         script = (ROOT / 'run.sh').read_text(encoding='utf-8')

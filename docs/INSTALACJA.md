@@ -24,6 +24,8 @@ aktualizują GCC najszybciej), `./run.sh install` radzi sobie sam, po kolei:
    muszą przejść zawsze.
 4. Gdy nie kompiluje się sam program, instalator próbuje innego
    zainstalowanego kompilatora: starszego GCC, na końcu Clang.
+5. Gdy nie przechodzi samo sprawdzanie źródeł i skryptu, instalator to wypisuje
+   i idzie dalej. Testy programu, instalatora i kopii ustawień muszą przejść.
 
 Kompilator można też wskazać: `CXX=clang++ ./run.sh install`. Na Arch
 i Omarchy zapasowy kompilator to `sudo pacman -S clang`, na Ubuntu i Debianie
@@ -307,8 +309,8 @@ W każdej paczce są `KOPIA.txt` (co zawiera, z jakiego systemu) i
 Na docelowym komputerze lub koncie:
 
 ```sh
-tar xzf ky-prism-0.26.1-przeniesienie.tar.gz
-cd ky-prism-0.26.1
+tar xzf ky-prism-0.26.2-przeniesienie.tar.gz
+cd ky-prism-0.26.2
 ./run.sh
 ```
 
@@ -330,7 +332,7 @@ kompilację.
 
 Program jest kompilowany od zera w osobnym katalogu (`build-binarka/`),
 sprawdzany testami bez okna i pakowany razem ze źródłami. Powstaje na przykład
-`dist/ky-prism-0.26.1-ubuntu-26.04-x86_64.tar.gz` i plik `.sha256`. W paczce nie
+`dist/ky-prism-0.26.2-ubuntu-26.04-x86_64.tar.gz` i plik `.sha256`. W paczce nie
 ma ustawień ani historii git, więc można ją przekazać innym.
 
 Binarka pasuje do systemu, na którym powstała: tej samej nazwy, wersji

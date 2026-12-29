@@ -208,6 +208,35 @@ headless_tests() {
     fi
 }
 
+# Testy Pythona, które sprawdzają źródła i ten skrypt, a nie zbudowany program.
+# Ich błąd jest dla autora: nie może zatrzymać instalacji działającego programu.
+source_tests='test_build_flags test_formats test_language_catalog test_warp_assets'
+
+# Testy Pythona. Instalator i kopie ustawień (oraz każdy test spoza listy wyżej)
+# muszą przejść zawsze.
+python_tests() {
+    if [ "$lenient" = 0 ]; then
+        python3 -B -m unittest discover -s "$root/tests" -p 'test_*.py'
+        return
+    fi
+    required=""
+    for file in "$root"/tests/test_*.py; do
+        name=${file##*/}
+        name=${name%.py}
+        case " $source_tests " in
+            *" $name "*) ;;
+            *) required="$required $name" ;;
+        esac
+    done
+    # shellcheck disable=SC2086
+    (cd "$root/tests" && python3 -B -m unittest $required) || return 1
+    # shellcheck disable=SC2086
+    if ! (cd "$root/tests" && python3 -B -m unittest $source_tests); then
+        say "Nie przeszło sprawdzanie źródeł (wyżej). Program jest zbudowany i przetestowany, więc praca idzie dalej."
+        say "To błąd do zgłoszenia autorowi ky-prism, nie wina tego komputera."
+    fi
+}
+
 nvidia_env() {
     if [ -d /proc/driver/nvidia/gpus ]; then
         export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia
@@ -279,7 +308,7 @@ case "$action" in
         case "$action" in build|program) exit 0 ;; esac
         if [ "$action" = test ]; then ctest --test-dir "$build" --output-on-failure
         else headless_tests; fi
-        python3 -B -m unittest discover -s "$root/tests" -p 'test_*.py'
+        python_tests
         if [ "$action" = binarka ]; then exec python3 -B "$root/prismctl.py" binarka --build "$build" ${out:+--katalog "$out"}; fi
         if [ "$action" = install ]; then exec python3 -B "$root/package.py" install; fi
         ;;
